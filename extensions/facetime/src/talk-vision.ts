@@ -18,10 +18,13 @@ export function createFaceTimeVision(params: {
   trace: (detail: string, jpeg?: Buffer) => void;
   /** Called as each look starts, so an avatar can show it. */
   onLook?: () => void;
+  /** Has the helper record the call window as a movie as well. */
+  record?: { path: string; onStarted: (atMs: number) => void };
 }) {
   const capture = startFaceTimeVideoCapture({
     captureBinary: params.captureBinary,
     logger: params.logger,
+    record: params.record,
   });
   return {
     async handleLook(event: RealtimeVoiceToolCallEvent) {

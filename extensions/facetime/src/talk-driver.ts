@@ -17,7 +17,7 @@ import {
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { startFaceTimeAudioPump } from "./audio-pump.js";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
-import { createFaceTimeCallTrace } from "./call-trace.js";
+import { createFaceTimeCallTrace, toBoth } from "./call-trace.js";
 import type { FaceTimeConfig } from "./config.js";
 import { resolveFaceTimeCallRecordsDir } from "./plugin-paths.js";
 import { createFaceTimeConsultController } from "./talk-consult-controller.js";
@@ -103,6 +103,7 @@ export async function startFaceTimeTalkDriver(params: {
     callUUID: params.callUUID,
     logger: params.logger,
     recordsDir: params.config.callRecords.enabled ? resolveFaceTimeCallRecordsDir() : undefined,
+    media: params.config.callRecords.media,
   });
   let lastInputAudioStatusAt = 0;
   let callMediaTimestampMs = 0;
@@ -217,6 +218,8 @@ export async function startFaceTimeTalkDriver(params: {
       resetResponsePlayback();
       finishOutputAudio(reason);
       await visionStopped;
+      // After the helper has closed its movie, so the manifest describes finished files.
+      await trace.closeMedia();
     })();
     return await suspendMediaPromise;
   };
@@ -413,8 +416,8 @@ export async function startFaceTimeTalkDriver(params: {
       return safeToClose;
     },
     onPlaybackDrained: finishDrainedResponse,
-    onOutputAudio: params.avatar?.speak,
-    onOutputCleared: params.avatar?.clear,
+    onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
+    onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
   trace.start({ heardMs: playedCurrentResponseMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
   const providerConnect = (async () => {
@@ -457,6 +460,8 @@ export async function startFaceTimeTalkDriver(params: {
             remember,
             trace: trace.looked,
             onLook: params.avatar?.glance,
+            // The movie comes from the helper that gives the agent sight, so it needs vision.
+            record: trace.movie(),
           });
         } else {
           params.logger.warn(
