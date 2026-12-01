@@ -252,13 +252,43 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(mocks.bridge.close).toHaveBeenCalledOnce();
   });
 
+  it("lets the model hear the caller's voice and silence in place of room noise", async () => {
+    // 20 ms hops of a 300 Hz tone at the given RMS level.
+    const line = (dbfs: number, hops: number) => {
+      const audio = Buffer.alloc(hops * 960);
+      for (let index = 0; index < hops * 480; index += 1) {
+        const sample = 32_768 * Math.SQRT2 * 10 ** (dbfs / 20) * Math.sin((Math.PI * index) / 40);
+        audio.writeInt16LE(Math.round(sample), index * 2);
+      }
+      return audio;
+    };
+    const driver = await startReadyFaceTimeTalkDriver();
+    driver.activate();
+
+    // Room noise starts out of silence, as it does when the caller's phone opens its microphone.
+    mocks.pumpParams?.onInputAudio(Buffer.alloc(960 * 5));
+    mocks.pumpParams?.onInputAudio(line(-49, 30));
+    expect(mocks.bridge.sendAudio.mock.calls).toEqual([
+      [Buffer.alloc(960 * 5)],
+      [Buffer.alloc(960 * 30)],
+    ]);
+
+    mocks.pumpParams?.onInputAudio(line(-20, 10));
+    const heard: Buffer = mocks.bridge.sendAudio.mock.calls[2]?.[0];
+    // One hop of silence until the voice is certain, then the line as it was.
+    expect(heard.subarray(0, 960).equals(Buffer.alloc(960))).toBe(true);
+    expect(heard.subarray(-960 * 9).equals(line(-20, 9))).toBe(true);
+    await driver.close();
+  });
+
   it("stops all model media while retaining native process suppression", async () => {
     const driver = await startReadyFaceTimeTalkDriver();
     mocks.pumpParams?.onInputAudio(Buffer.from([5, 6]));
     expect(mocks.bridge.sendAudio).not.toHaveBeenCalled();
     driver.activate();
-    mocks.pumpParams?.onInputAudio(Buffer.from([1, 2]));
-    expect(mocks.bridge.sendAudio).toHaveBeenCalledWith(Buffer.from([1, 2]));
+    // The model hears the line in whole 20 ms hops.
+    mocks.pumpParams?.onInputAudio(Buffer.alloc(960));
+    expect(mocks.bridge.sendAudio).toHaveBeenCalledWith(Buffer.alloc(960));
     mocks.sessionParams?.audioSink.sendAudio(Buffer.from([3, 4]));
     expect(mocks.bridge.sendAudio).toHaveBeenCalledOnce();
     expect(mocks.pump.writeOutputAudio).toHaveBeenCalledOnce();
@@ -331,7 +361,7 @@ describe("FaceTime talk driver lifecycle", () => {
       await vi.advanceTimersByTimeAsync(1);
 
       expect(mocks.bridge.triggerGreeting).toHaveBeenCalledWith(
-        "Greet the caller briefly, introduce yourself using your configured identity, and ask how you can help.",
+        "Say hello to the caller in one short sentence, in your configured voice and under your configured name. Do not describe yourself or list what you can do.",
       );
       await vi.advanceTimersByTimeAsync(50);
       expect(mocks.bridge.triggerGreeting).toHaveBeenCalledOnce();
