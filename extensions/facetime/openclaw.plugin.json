@@ -65,7 +65,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "enabled": { "type": "boolean", "default": false }
+          "enabled": { "type": "boolean", "default": false },
+          "media": { "type": "boolean", "default": false }
         }
       }
     }
@@ -94,6 +95,11 @@
     "callRecords.enabled": {
       "label": "Keep Call Records",
       "help": "Saves each call's timeline, what the caller and the agent said, and the frames the agent looked at, in a folder on this Mac. The newest 50 calls are kept.",
+      "advanced": true
+    },
+    "callRecords.media": {
+      "label": "Record Call Sound and Video",
+      "help": "Also saves the sound of both sides of each call and, when vision is on, a movie of the FaceTime call window, in the call's record folder. Needs Keep Call Records. Recordings stay on this Mac until something else moves them.",
       "advanced": true
     }
   },

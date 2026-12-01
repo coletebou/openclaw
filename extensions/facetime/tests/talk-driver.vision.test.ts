@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveFaceTimeConfig } from "../src/config.js";
 import {
   mocks,
   resetTalkDriverMocks,
@@ -14,6 +18,13 @@ const capture = vi.hoisted(() => ({
 vi.mock("../src/video-capture.js", () => ({
   startFaceTimeVideoCapture: capture.start,
 }));
+
+const records = vi.hoisted(() => ({ dir: "" }));
+vi.mock("../src/plugin-paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/plugin-paths.js")>()),
+  resolveFaceTimeCallRecordsDir: () => records.dir,
+}));
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const frame = Buffer.from([0xff, 0xd8, 0xff, 0x01]);
 const look = { itemId: "item-look", callId: "call-look", name: "facetime_look", args: {} };
@@ -104,6 +115,49 @@ describe("FaceTime talk driver vision", () => {
     expect(mocks.sessionParams?.tools?.map((tool) => tool.name)).not.toContain("facetime_look");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("cannot receive images"));
     await audioOnlyModel.close();
+  });
+
+  it("keeps both voices and the helper's movie in the call record when media is recorded", async () => {
+    records.dir = tempDirs.make("openclaw-facetime-records-");
+    const driver = await startReadyFaceTimeTalkDriver(
+      startParams({
+        config: resolveFaceTimeConfig({
+          allowedCallers: ["caller@example.com"],
+          callRecords: { enabled: true, media: true },
+        }),
+        videoCaptureBinary: "/libexec/facetime-video-capture",
+      }),
+    );
+    const pumpParams = mocks.pumpParams as unknown as {
+      onInputAudio(audio: Buffer): void;
+      onOutputAudio(audio: Buffer, startsAtMs: number): void;
+      onOutputCleared(): void;
+    };
+    const [call] = readdirSync(records.dir);
+    const inCall = (name: string) => join(records.dir, call ?? "", name);
+
+    // The helper that gives the agent sight also records the movie, into the call's folder.
+    const helper = capture.start.mock.calls[0]?.[0] as {
+      record: { path: string; onStarted(atMs: number): void };
+    };
+    expect(helper.record.path).toBe(inCall("video.mov"));
+    helper.record.onStarted(1_700_000_000_250);
+
+    driver.activate();
+    pumpParams.onInputAudio(Buffer.alloc(960, 1));
+    pumpParams.onOutputAudio(Buffer.alloc(480, 2), Date.now() + 60_000);
+    pumpParams.onOutputCleared(); // the caller interrupts: that speech was never heard
+    await driver.close();
+
+    expect(statSync(inCall("caller.pcm")).size).toBe(960);
+    expect(statSync(inCall("agent.pcm")).size).toBeLessThan(60_000 * 48);
+    expect(JSON.parse(readFileSync(inCall("recording.json"), "utf8"))).toMatchObject({
+      version: 1,
+      audio: { format: "s16le", sampleRateHz: 24_000, caller: "caller.pcm", agent: "agent.pcm" },
+      video: { file: "video.mov", startedAtMs: 1_700_000_000_250 },
+    });
+    // The manifest is written after the helper has closed its movie.
+    expect(capture.stop).toHaveBeenCalled();
   });
 
   it("drives the avatar from the call's activation and playback, and idles it when media stops", async () => {

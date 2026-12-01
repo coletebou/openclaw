@@ -170,6 +170,14 @@ takes images directly.
 - Nothing writes a frame to disk: not the helper, not the plugin, not the logs. The one
   exception is opt-in: with `callRecords.enabled`, each frame the agent looked at is saved
   in that call's record folder on the Mac, and the newest 50 calls are kept.
+- `callRecords.media` (off by default, needs `callRecords.enabled`) also records the call
+  itself into that folder: `caller.pcm` and `agent.pcm` are the two voices as raw 24 kHz
+  mono PCM16 on one clock, and `video.mov` is a movie of the FaceTime call window (the
+  caller's video with the agent's picture inset), written by the capture helper when vision
+  is on and the installed helper supports `--record`. `recording.json` appears last, once
+  the other files are closed, and says when each one starts. Recording happens behind the
+  call: a full disk stops the recording, never the call. The plugin does not upload,
+  compress or delete recordings beyond the 50-call limit.
   Talk events and logs record byte counts and frame age only.
 - A frame leaves the machine only when the model looks, and only to the configured
   realtime provider, over the session's existing connection.
