@@ -231,8 +231,9 @@ the voice the same way.
 
 ### Feed protocol
 
-Server to page, JSON text frames. The page sends nothing; a viewer that sends a
-message is closed.
+Server to viewer, JSON text frames. The page sends nothing. A viewer that can draw more
+than one avatar may send the `avatars` message below; a viewer that sends anything else is
+closed.
 
 | Message                                                                   | Meaning                                                                                                      |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -243,12 +244,26 @@ message is closed.
 | `{"type":"hear","at":<ms>,"hopMs":20,"levels":[l,l,...]}`                 | The caller's voice levels, sent as they arrive.                                                              |
 | `{"type":"think","on":true\|false}`                                       | On when the caller stops, off when the agent speaks or the caller carries on. A call going idle ends it too. |
 | `{"type":"glance"}`                                                       | The agent took a look through the camera.                                                                    |
+| `{"type":"avatar","name":"<name>"}`                                       | Draw this avatar from now on. The name is one the viewer announced.                                          |
+
+Viewer to server:
+
+| Message                                                                                        | Meaning                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `{"type":"avatars","showing":"<name>","avatars":[{"name":"...","title":"...","about":"..."}]}` | The avatars this viewer can draw and the one on screen. Send it after a `hello` that carries `"avatars":true`, and again after switching. At most 24; names are lowercase letters, digits and hyphens; titles and descriptions are plain text of at most 160 characters. |
+
+During a call the agent has a `facetime_avatar` tool: with no arguments it lists what the
+viewer announced, and with a name or title it sends `avatar`. The agent reads the titles
+and descriptions aloud, which is why they are limited to plain text. The same request is
+available without a call as `openclaw gateway call facetime.avatar` (optionally with
+`--params '{"avatar":"<name>"}'`). When no viewer has announced avatars, both answer that
+there is nothing to change.
 
 `think` relies on the realtime provider announcing when the caller starts and stops speaking.
 OpenAI does; with a provider that does not (Google today), `think` stays off and the other
 messages work as described.
 
-The shipped page reacts to the agent's voice only and ignores the last three. They are for
+The shipped page reacts to the agent's voice only and ignores the last four. They are for
 other viewers of the feed, such as a native camera that draws its own avatar.
 
 Page URL parameters: `demo=1` animates without a call, for placing the source in

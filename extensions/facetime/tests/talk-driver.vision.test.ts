@@ -114,6 +114,7 @@ describe("FaceTime talk driver vision", () => {
       hear: vi.fn(),
       providerEvent: vi.fn(),
       glance: vi.fn(),
+      chooseAvatar: vi.fn(() => ({ ok: true as const, showing: "iris" })),
     };
     const driver = await startReadyFaceTimeTalkDriver(
       startParams({ avatar, videoCaptureBinary: "/libexec/facetime-video-capture" }),
@@ -143,6 +144,29 @@ describe("FaceTime talk driver vision", () => {
     expect(avatar.providerEvent).toHaveBeenLastCalledWith("input_audio_buffer.speech_stopped");
     await mocks.sessionParams?.onToolCall(look);
     expect(avatar.glance).toHaveBeenCalledOnce();
+
+    // The caller asks for another avatar: the call answers itself, and the model speaks next.
+    expect(mocks.sessionParams?.tools?.map((tool) => tool.name)).toContain("facetime_avatar");
+    expect(mocks.sessionParams?.instructions).toContain("Avatar:");
+    await mocks.sessionParams?.onToolCall({
+      itemId: "item-avatar",
+      callId: "call-avatar",
+      name: "facetime_avatar",
+      args: { avatar: "Iris" },
+    });
+    expect(avatar.chooseAvatar).toHaveBeenLastCalledWith("Iris");
+    expect(mocks.bridge.submitToolResult).toHaveBeenLastCalledWith(
+      "call-avatar",
+      { ok: true, showing: "iris" },
+      undefined,
+    );
+    await mocks.sessionParams?.onToolCall({
+      itemId: "item-avatars",
+      callId: "call-avatars",
+      name: "facetime_avatar",
+      args: {},
+    });
+    expect(avatar.chooseAvatar).toHaveBeenLastCalledWith(undefined);
 
     await driver.suspendMedia("test");
     expect(avatar.setCallActive).toHaveBeenLastCalledWith(false);
