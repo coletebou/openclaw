@@ -143,6 +143,7 @@ describe("FaceTime avatar feed", () => {
       now: expect.any(Number),
       call: "idle",
       think: false,
+      avatars: true,
     });
 
     feed.sink.setCallActive(true);
@@ -195,7 +196,7 @@ describe("FaceTime avatar feed", () => {
     expect(await viewer.next()).toMatchObject({ type: "speak" });
   });
 
-  it("closes a viewer that sends anything, without disturbing the others", async () => {
+  it("closes a viewer that sends anything but its avatars, without disturbing the others", async () => {
     const talker = watch();
     const listener = watch();
     await Promise.all([talker.next(), listener.next()]);
@@ -205,6 +206,67 @@ describe("FaceTime avatar feed", () => {
 
     feed.sink.clear();
     expect(await listener.next()).toEqual({ type: "clear" });
+  });
+
+  it("lists the avatars a viewer announces and asks every viewer to switch", async () => {
+    const mask = { name: "mask", title: "Mask", about: "A dot-matrix face." };
+    const iris = { name: "iris", title: "Iris", about: "One luminous eye: it narrows (a lot)." };
+    expect(feed.sink.chooseAvatar()).toEqual({ ok: false, error: expect.any(String) });
+
+    const camera = watch();
+    const page = watch();
+    await Promise.all([camera.next(), page.next()]);
+    camera.socket.send(JSON.stringify({ type: "avatars", showing: "mask", avatars: [mask, iris] }));
+    await expect
+      .poll(() => feed.sink.chooseAvatar())
+      .toEqual({ ok: true, showing: "mask", avatars: [mask, iris] });
+
+    // The agent may say the title it was told instead of the name.
+    expect(feed.sink.chooseAvatar(" Iris ")).toEqual({ ok: true, showing: "iris" });
+    expect(await camera.next()).toEqual({ type: "avatar", name: "iris" });
+    expect(await page.next()).toEqual({ type: "avatar", name: "iris" });
+    expect(feed.sink.chooseAvatar()).toMatchObject({ showing: "iris" });
+
+    expect(feed.sink.chooseAvatar("moon")).toEqual({
+      ok: false,
+      error: expect.any(String),
+      avatars: [mask, iris],
+    });
+
+    // The camera stops with the call's video: nothing is left to change.
+    camera.socket.close();
+    await expect.poll(() => feed.sink.chooseAvatar().ok).toBe(false);
+  });
+
+  it.each([
+    {
+      type: "avatars",
+      showing: "moon",
+      avatars: [{ name: "mask", title: "Mask", about: "A face." }],
+    },
+    {
+      type: "avatars",
+      showing: "mask",
+      avatars: [{ name: "mask", title: "Mask", about: "A\nface" }],
+    },
+    {
+      type: "avatars",
+      showing: "Mask",
+      avatars: [{ name: "Mask", title: "Mask", about: "A face." }],
+    },
+    {
+      type: "avatars",
+      showing: "mask",
+      avatars: [{ name: "mask", title: "<b>", about: "A face." }],
+    },
+  ])("closes a viewer whose avatars are not short plain text (%#)", async (announcement) => {
+    const viewer = watch();
+    await viewer.next();
+
+    viewer.socket.send(JSON.stringify(announcement));
+
+    expect(await viewer.closed).toBe(1003);
+    expect(feed.sink.chooseAvatar().ok).toBe(false);
   });
 
   it.each<Record<string, string>>([

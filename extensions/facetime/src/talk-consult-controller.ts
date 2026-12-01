@@ -12,10 +12,12 @@ import {
   type RealtimeVoiceToolCallEvent,
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import type { FaceTimeConfig } from "./config.js";
 import {
   AGENT_CONSULT_MESSAGE_PROVIDER,
   CONSULT_SYSTEM_PROMPT,
+  FACETIME_AVATAR_TOOL_NAME,
   FACETIME_END_CALL_TOOL_NAME,
 } from "./talk-driver-config.js";
 
@@ -49,6 +51,7 @@ export function createFaceTimeConsultController(params: {
   reportFailure: (error: Error) => Promise<boolean>;
   close: (reason: string) => Promise<void>;
   onHangupRequested: () => Promise<void>;
+  avatar?: FaceTimeAvatarSink;
 }) {
   const pending = new Map<string, PendingAgentConsult>();
   let hangupRequested = false;
@@ -140,14 +143,15 @@ export function createFaceTimeConsultController(params: {
       })();
     }
   };
-  const submitHangupResult = async (event: RealtimeVoiceToolCallEvent) => {
+  /** Answers a tool the call serves itself. A silent answer asks the model not to speak. */
+  const answerDirectly = async (
+    event: RealtimeVoiceToolCallEvent,
+    result: unknown,
+    silent: boolean,
+  ) => {
     const bridge = params.getBridge();
     const callId = event.callId || event.itemId;
     const turnId = params.ensureTurn();
-    const result = {
-      status: "ending",
-      message: "The current FaceTime call is ending. Do not speak another response.",
-    };
     params.remember({
       type: "tool.call",
       turnId,
@@ -157,7 +161,7 @@ export function createFaceTimeConsultController(params: {
     });
     try {
       const options =
-        bridge?.bridge.supportsToolResultSuppression === false
+        !silent || bridge?.bridge.supportsToolResultSuppression === false
           ? undefined
           : { suppressResponse: true };
       await bridge?.submitToolResult(callId, result, options);
@@ -170,7 +174,7 @@ export function createFaceTimeConsultController(params: {
       });
     } catch (error) {
       const message = formatErrorMessage(error);
-      params.logger.debug?.(`[facetime] hangup tool result ignored: ${message}`);
+      params.logger.debug?.(`[facetime] ${event.name} result was not delivered: ${message}`);
       params.remember({
         type: "tool.error",
         turnId,
@@ -209,7 +213,14 @@ export function createFaceTimeConsultController(params: {
     if (event.name === FACETIME_END_CALL_TOOL_NAME) {
       const shouldRequestHangup = !hangupRequested;
       hangupRequested = true;
-      await submitHangupResult(event);
+      await answerDirectly(
+        event,
+        {
+          status: "ending",
+          message: "The current FaceTime call is ending. Do not speak another response.",
+        },
+        true,
+      );
       if (shouldRequestHangup) {
         try {
           await params.onHangupRequested();
@@ -219,6 +230,17 @@ export function createFaceTimeConsultController(params: {
           );
         }
       }
+      return;
+    }
+    if (event.name === FACETIME_AVATAR_TOOL_NAME && params.avatar) {
+      const wanted = (event.args as { avatar?: unknown } | undefined)?.avatar;
+      await answerDirectly(
+        event,
+        params.avatar.chooseAvatar(
+          typeof wanted === "string" && wanted.trim() ? wanted : undefined,
+        ),
+        false,
+      );
       return;
     }
     if (event.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {

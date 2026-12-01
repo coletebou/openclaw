@@ -5,6 +5,7 @@ import {
   getRealtimeVoiceProvider,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   resolveConfiguredRealtimeVoiceProviderAsync,
+  resolveRealtimeVoiceAgentConsultTools,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
@@ -50,6 +51,35 @@ export const FACETIME_LOOK_TOOL: RealtimeVoiceTool = {
   },
 };
 
+export const FACETIME_AVATAR_TOOL_NAME = "facetime_avatar";
+export const FACETIME_AVATAR_TOOL: RealtimeVoiceTool = {
+  type: "function",
+  name: FACETIME_AVATAR_TOOL_NAME,
+  description:
+    "Your avatar is how you appear on the caller's screen. Call with no arguments to learn which avatars you can switch to and which one is showing. Call with an avatar's name to switch to it at once.",
+  parameters: {
+    type: "object",
+    properties: {
+      avatar: {
+        type: "string",
+        description: "Name of the avatar to switch to, taken from the list this tool returns.",
+      },
+    },
+  },
+};
+
+/** The agent consult tool the policy allows, hanging up, and what this call can also do. */
+export function faceTimeCallTools(
+  toolPolicy: FaceTimeConfig["realtime"]["toolPolicy"],
+  can: { vision: boolean; avatar: boolean },
+): RealtimeVoiceTool[] {
+  return resolveRealtimeVoiceAgentConsultTools(toolPolicy, [
+    FACETIME_END_CALL_TOOL,
+    ...(can.vision ? [FACETIME_LOOK_TOOL] : []),
+    ...(can.avatar ? [FACETIME_AVATAR_TOOL] : []),
+  ]);
+}
+
 export function agentIdFromSessionKey(sessionKey: string, config: OpenClawConfig): string {
   if (parseAgentSessionKey(sessionKey)) {
     return resolveAgentIdFromSessionKey(sessionKey);
@@ -62,6 +92,7 @@ export function buildRealtimeInstructions(params: {
   bootstrapContext: string | undefined;
   toolPolicy: FaceTimeConfig["realtime"]["toolPolicy"];
   vision: boolean;
+  avatar: boolean;
 }): string {
   const visionInstructions = params.vision
     ? [
@@ -70,6 +101,13 @@ export function buildRealtimeInstructions(params: {
         `- Call ${FACETIME_LOOK_TOOL_NAME} yourself, without delegating, when the caller shows you something, shares their screen, refers to something visible, or asks what you see. Call it again whenever the view may have changed.`,
         `- ${FACETIME_LOOK_TOOL_NAME} answers at once. Call it before you say anything, with no "one sec" or other lead-in, then answer from what you see.`,
         "- Never describe or guess visual details you have not just looked at. If no frame is available, say you cannot see anything right now.",
+      ].join("\n")
+    : undefined;
+  const avatarInstructions = params.avatar
+    ? [
+        "Avatar:",
+        `- The caller sees you as an animated avatar. When they ask you to change it, ask what avatars you have, or ask which one you are using, call ${FACETIME_AVATAR_TOOL_NAME} yourself, without delegating.`,
+        `- When they name or describe one, call ${FACETIME_AVATAR_TOOL_NAME} with no arguments first if you do not know the names, then call it again with the name that fits. Say which one you switched to. If it reports nothing to change, say so.`,
       ].join("\n")
     : undefined;
   const callControlInstructions = [
@@ -102,6 +140,7 @@ export function buildRealtimeInstructions(params: {
     params.bootstrapContext?.trim(),
     callControlInstructions,
     visionInstructions,
+    avatarInstructions,
     proxyInstructions,
   ]
     .filter(Boolean)

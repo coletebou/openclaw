@@ -9,7 +9,6 @@ import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   recordRealtimeVoiceTranscript,
   recordTalkObservabilityEvent,
-  resolveRealtimeVoiceAgentConsultTools,
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceResponseOutcome,
   type RealtimeVoiceTranscriptEntry,
@@ -25,8 +24,7 @@ import { createFaceTimeConsultController } from "./talk-consult-controller.js";
 import {
   agentIdFromSessionKey,
   buildRealtimeInstructions,
-  FACETIME_END_CALL_TOOL,
-  FACETIME_LOOK_TOOL,
+  faceTimeCallTools,
   FACETIME_LOOK_TOOL_NAME,
   INPUT_AUDIO_STATUS_INTERVAL_MS,
   MAX_TRANSCRIPT_CHARS,
@@ -370,6 +368,7 @@ export async function startFaceTimeTalkDriver(params: {
     reportFailure,
     close,
     onHangupRequested: params.onHangupRequested,
+    avatar: params.avatar,
   });
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
@@ -466,6 +465,7 @@ export async function startFaceTimeTalkDriver(params: {
           );
         }
       }
+      const can = { vision: vision !== undefined, avatar: params.avatar !== undefined };
       bridge = createRealtimeVoiceBridgeSession({
         provider: resolved.provider,
         capabilities: resolved.capabilities,
@@ -479,16 +479,13 @@ export async function startFaceTimeTalkDriver(params: {
           instructions: params.config.realtime.instructions,
           bootstrapContext,
           toolPolicy: params.config.realtime.toolPolicy,
-          vision: vision !== undefined,
+          ...can,
         }),
         autoRespondToAudio: true,
         triggerGreetingOnReady: false,
         initialGreetingInstructions: initialGreeting.instructions,
         markStrategy: "ack-immediately",
-        tools: resolveRealtimeVoiceAgentConsultTools(params.config.realtime.toolPolicy, [
-          FACETIME_END_CALL_TOOL,
-          ...(vision ? [FACETIME_LOOK_TOOL] : []),
-        ]),
+        tools: faceTimeCallTools(params.config.realtime.toolPolicy, can),
         audioSink: {
           isOpen: () => !stopped && !mediaSuspended,
           sendAudio(audio, metadata) {
