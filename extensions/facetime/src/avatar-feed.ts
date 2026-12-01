@@ -256,7 +256,7 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
       glance() {
         broadcast({ type: "glance" });
       },
-      chooseAvatar(wanted) {
+      chooseAvatar(wanted?: string) {
         // A camera announces when a call opens it, so the last announcement is the one on screen.
         const onScreen = [...announced.values()].at(-1);
         if (!onScreen) {
