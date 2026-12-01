@@ -225,10 +225,14 @@ export function createFaceTimeCallEventHandler(params: {
     // lifecycle identity stable, but direct subsequent commands to this owner event's UUID.
     call.promoteCarrierCallUUID(callUUID);
     updateCallStatus(call, event);
+    // The helper reports an active call about once a second. Only the first report starts talk.
+    const alreadyActive = call.carrierMode === "active";
     try {
       await params.callControl.startCallTalk(call);
       await params.callControl.activateCallTalk(call);
-      params.logger.info("[facetime] realtime talk session active");
+      if (!alreadyActive) {
+        params.logger.info("[facetime] realtime talk session active");
+      }
     } catch (error) {
       if (call.lifecycleAbort.signal.aborted || params.calls.active !== call) {
         return;

@@ -217,6 +217,15 @@ call and how long it took, and once a second the audio levels in each direction 
 RMS and peak dBFS. These lines hold timings, sizes and levels. They never hold what
 was said or seen.
 
+The model hears the caller's voice and nothing else. A caller's phone switches its own
+microphone on and off between sentences, and the room noise that comes through when it
+switches on can pass for the start of speech: the model would stop talking and answer a
+turn in which nobody spoke. So audio quieter than -40 dBFS reaches the model as silence,
+and the timeline says `caller voice gate opened` and `closed` around each stretch it let
+through. The level lines and the recording keep the line as it was. If a caller is not
+heard, compare the two: levels above -40 dBFS with no `opened` line mean the gate, not
+the provider, kept the audio back.
+
 To keep the words and pictures as well, turn on call records:
 
 ```json5
@@ -436,6 +445,7 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 | Setup reports debugger attachment is blocked | Check developer-tools access and SIP debugging status in [Prepare the Mac](/plugins/facetime#prepare-the-mac).                                         |
 | Audio driver installation fails              | Verify full Xcode is installed at `/Applications/Xcode.app`, then follow [driver recovery](/plugins/facetime-recovery#recover-a-failed-driver-update). |
 | No greeting or one-way audio                 | Check the microphone and physical output selection in the Apple call app, then rerun setup and preflight.                                              |
+| The agent does not hear a quiet caller       | The call timeline shows the input levels. Audio under -40 dBFS reaches the model as silence: move closer or raise the caller's input level.            |
 | Voice authentication fails                   | Check the selected realtime provider's credentials in the Gateway process. A text-agent login is not sufficient for every voice provider.              |
 | Voice changes unexpectedly                   | Set `realtime.provider` and a supported `realtime.voice` explicitly.                                                                                   |
 | Voice works but agent tools do not           | Check `realtime.sessionKey`, `realtime.toolPolicy`, and the selected agent's tool credentials and approvals.                                           |
