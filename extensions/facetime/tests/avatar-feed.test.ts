@@ -238,6 +238,29 @@ describe("FaceTime avatar feed", () => {
     await expect.poll(() => feed.sink.chooseAvatar().ok).toBe(false);
   });
 
+  it("switches by name before title, and takes the largest inventory it allows", async () => {
+    // 24 avatars whose text is 160 three-byte letters each: about 24 KiB on the wire.
+    const text = "\u8a9e".repeat(160);
+    const avatars = Array.from({ length: 24 }, (_, index) => ({
+      name: `look-${index}`,
+      title: text,
+      about: text,
+    }));
+    // The first avatar is titled with the second one's name.
+    avatars[0] = { name: "mask", title: "Iris", about: text };
+    avatars[1] = { name: "iris", title: "Eye", about: text };
+
+    const camera = watch();
+    await camera.next();
+    camera.socket.send(JSON.stringify({ type: "avatars", showing: "mask", avatars }));
+    await expect
+      .poll(() => feed.sink.chooseAvatar())
+      .toEqual({ ok: true, showing: "mask", avatars });
+
+    expect(feed.sink.chooseAvatar("iris")).toEqual({ ok: true, showing: "iris" });
+    expect(feed.sink.chooseAvatar("eye")).toEqual({ ok: true, showing: "iris" });
+  });
+
   it.each([
     {
       type: "avatars",

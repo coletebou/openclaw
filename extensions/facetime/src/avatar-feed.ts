@@ -122,7 +122,9 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
   const viewers = new Set<WebSocket>();
   // Insertion order is announcement order: the last entry is the viewer that announced last.
   const announced = new Map<WebSocket, AvatarAnnouncement>();
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  // The largest announcement the parser accepts: MAX_AVATARS entries whose title and about are
+  // each 160 letters of up to four UTF-8 bytes, about 33 KiB.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const analyze = createVoiceLevelAnalyzer();
   const analyzeHeard = createVoiceLevelAnalyzer();
   let callActive = false;
@@ -266,9 +268,10 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
           return { ok: true, ...onScreen };
         }
         const key = wanted.trim().toLowerCase();
-        const choice = onScreen.avatars.find(
-          (avatar) => avatar.name === key || avatar.title.toLowerCase() === key,
-        );
+        // A name wins over a title, so one avatars title cannot take anothers name.
+        const choice =
+          onScreen.avatars.find((avatar) => avatar.name === key) ??
+          onScreen.avatars.find((avatar) => avatar.title.toLowerCase() === key);
         if (!choice) {
           return {
             ok: false,
