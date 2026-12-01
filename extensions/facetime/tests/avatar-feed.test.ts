@@ -138,7 +138,12 @@ describe("FaceTime avatar feed", () => {
 
   it("streams call state and scheduled voice levels to a viewer and clears them on clear", async () => {
     const viewer = watch();
-    expect(await viewer.next()).toEqual({ type: "hello", now: expect.any(Number), call: "idle" });
+    expect(await viewer.next()).toEqual({
+      type: "hello",
+      now: expect.any(Number),
+      call: "idle",
+      think: false,
+    });
 
     feed.sink.setCallActive(true);
     feed.sink.setCallActive(true);
@@ -170,6 +175,10 @@ describe("FaceTime avatar feed", () => {
     feed.sink.hear(speech());
     feed.sink.providerEvent("input_audio_buffer.speech_stopped");
     feed.sink.providerEvent("input_audio_buffer.speech_stopped");
+    // A look ends one response and answers in the next: the wait is not over yet.
+    feed.sink.providerEvent("response.done");
+    const lateViewer = watch();
+    expect(await lateViewer.next()).toMatchObject({ type: "hello", call: "active", think: true });
     feed.sink.glance();
     feed.sink.speak(speech(), 1_700_000_000_000); // an answer ends the thinking
 

@@ -38,7 +38,9 @@ export type FaceTimeAvatarSink = {
   hear: (audio: Buffer) => void;
   /**
    * A realtime provider event, by type. The feed reads from these when the agent is thinking:
-   * from the caller stopping until the agent speaks, the answer ends, or the caller carries on.
+   * from the caller stopping until the agent speaks or the caller carries on. A response that
+   * ends is not the end of the wait: a look or a consult ends one response and answers in the
+   * next. An answer with no speech at all therefore reads as thinking until the caller speaks.
    */
   providerEvent: (type: string) => void;
   /** The agent took a look through the camera. */
@@ -128,7 +130,12 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
         viewer.on("close", () => viewers.delete(viewer));
         viewer.on("message", () => viewer.close(1003, "view_only"));
         viewer.send(
-          JSON.stringify({ type: "hello", now: Date.now(), call: callActive ? "active" : "idle" }),
+          JSON.stringify({
+            type: "hello",
+            now: Date.now(),
+            call: callActive ? "active" : "idle",
+            think: thinking,
+          }),
         );
       });
       return true;
@@ -170,7 +177,7 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
       providerEvent(type) {
         if (type === "input_audio_buffer.speech_stopped") {
           setThinking(true);
-        } else if (type === "input_audio_buffer.speech_started" || type === "response.done") {
+        } else if (type === "input_audio_buffer.speech_started") {
           setThinking(false);
         }
       },
