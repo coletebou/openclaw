@@ -107,9 +107,19 @@ describe("FaceTime talk driver vision", () => {
   });
 
   it("drives the avatar from the call's activation and playback, and idles it when media stops", async () => {
-    const avatar = { setCallActive: vi.fn(), speak: vi.fn(), clear: vi.fn() };
-    const driver = await startReadyFaceTimeTalkDriver(startParams({ avatar }));
+    const avatar = {
+      setCallActive: vi.fn(),
+      speak: vi.fn(),
+      clear: vi.fn(),
+      hear: vi.fn(),
+      providerEvent: vi.fn(),
+      glance: vi.fn(),
+    };
+    const driver = await startReadyFaceTimeTalkDriver(
+      startParams({ avatar, videoCaptureBinary: "/libexec/facetime-video-capture" }),
+    );
     const pumpParams = mocks.pumpParams as unknown as {
+      onInputAudio(audio: Buffer): void;
       onOutputAudio(audio: Buffer, startsAtMs: number): void;
       onOutputCleared(): void;
     };
@@ -122,6 +132,17 @@ describe("FaceTime talk driver vision", () => {
     pumpParams.onOutputCleared();
     expect(avatar.speak).toHaveBeenCalledWith(Buffer.alloc(960), 1_000);
     expect(avatar.clear).toHaveBeenCalledOnce();
+
+    // The caller speaks and stops; the agent looks before it answers.
+    pumpParams.onInputAudio(Buffer.alloc(960));
+    expect(avatar.hear).toHaveBeenCalledWith(Buffer.alloc(960));
+    mocks.sessionParams?.onEvent({
+      direction: "server",
+      type: "input_audio_buffer.speech_stopped",
+    });
+    expect(avatar.providerEvent).toHaveBeenLastCalledWith("input_audio_buffer.speech_stopped");
+    await mocks.sessionParams?.onToolCall(look);
+    expect(avatar.glance).toHaveBeenCalledOnce();
 
     await driver.suspendMedia("test");
     expect(avatar.setCallActive).toHaveBeenLastCalledWith(false);

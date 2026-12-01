@@ -16,6 +16,8 @@ export function createFaceTimeVision(params: {
   remember: (input: TalkEventInput) => void;
   /** One entry per look for the call timeline, with the frame the model was shown. */
   trace: (detail: string, jpeg?: Buffer) => void;
+  /** Called as each look starts, so an avatar can show it. */
+  onLook?: () => void;
 }) {
   const capture = startFaceTimeVideoCapture({
     captureBinary: params.captureBinary,
@@ -23,6 +25,7 @@ export function createFaceTimeVision(params: {
   });
   return {
     async handleLook(event: RealtimeVoiceToolCallEvent) {
+      params.onLook?.();
       const callId = event.callId || event.itemId;
       const turnId = params.ensureTurn();
       params.remember({

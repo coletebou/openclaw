@@ -161,6 +161,31 @@ describe("FaceTime avatar feed", () => {
     expect(await watch().next()).toMatchObject({ type: "hello", call: "active" });
   });
 
+  it("tells a viewer when the caller is heard, when the agent thinks, and when it looks", async () => {
+    const viewer = watch();
+    await viewer.next();
+
+    feed.sink.setCallActive(true);
+    feed.sink.hear(Buffer.alloc(2_400 * 2)); // the caller's silence sends nothing
+    feed.sink.hear(speech());
+    feed.sink.providerEvent("input_audio_buffer.speech_stopped");
+    feed.sink.providerEvent("input_audio_buffer.speech_stopped");
+    feed.sink.glance();
+    feed.sink.speak(speech(), 1_700_000_000_000); // an answer ends the thinking
+
+    expect(await viewer.next()).toEqual({ type: "call", state: "active" });
+    expect(await viewer.next()).toEqual({
+      type: "hear",
+      at: expect.any(Number),
+      hopMs: 20,
+      levels: [100, 100, 100, 100, 100],
+    });
+    expect(await viewer.next()).toEqual({ type: "think", on: true });
+    expect(await viewer.next()).toEqual({ type: "glance" });
+    expect(await viewer.next()).toEqual({ type: "think", on: false });
+    expect(await viewer.next()).toMatchObject({ type: "speak" });
+  });
+
   it("closes a viewer that sends anything, without disturbing the others", async () => {
     const talker = watch();
     const listener = watch();
