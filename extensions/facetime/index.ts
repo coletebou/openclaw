@@ -229,6 +229,16 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       const mode = "mode" in record ? record.mode : undefined;
       return { ok: true, ...(await (await ensureRuntime()).dial({ handle, mode })) };
     });
+    registerGateway("facetime.avatar", "operator.write", async ({ params }) => {
+      if (!config.avatar.enabled) {
+        throw new Error("the FaceTime avatar is not enabled");
+      }
+      const avatar =
+        params && typeof params === "object" && "avatar" in params ? params.avatar : "";
+      return (await ensureAvatarFeed()).sink.chooseAvatar(
+        typeof avatar === "string" && avatar.trim() ? avatar : undefined,
+      );
+    });
     registerGateway("facetime.hangup", "operator.write", async ({ params }) => {
       const callUUID =
         params && typeof params === "object" && "callUUID" in params ? params.callUUID : undefined;
