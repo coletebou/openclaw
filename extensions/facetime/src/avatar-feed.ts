@@ -41,6 +41,7 @@ export type FaceTimeAvatarSink = {
    * from the caller stopping until the agent speaks or the caller carries on. A response that
    * ends is not the end of the wait: a look or a consult ends one response and answers in the
    * next. An answer with no speech at all therefore reads as thinking until the caller speaks.
+   * A provider that does not announce the caller's speech boundaries never starts it.
    */
   providerEvent: (type: string) => void;
   /** The agent took a look through the camera. */

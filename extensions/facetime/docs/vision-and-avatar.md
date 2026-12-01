@@ -244,6 +244,10 @@ message is closed.
 | `{"type":"think","on":true\|false}`                                       | On when the caller stops, off when the agent speaks or the caller carries on. A call going idle ends it too. |
 | `{"type":"glance"}`                                                       | The agent took a look through the camera.                                                                    |
 
+`think` relies on the realtime provider announcing when the caller starts and stops speaking.
+OpenAI does; with a provider that does not (Google today), `think` stays off and the other
+messages work as described.
+
 The shipped page reacts to the agent's voice only and ignores the last three. They are for
 other viewers of the feed, such as a native camera that draws its own avatar.
 
