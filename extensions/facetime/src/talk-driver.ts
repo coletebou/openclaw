@@ -18,7 +18,9 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { startFaceTimeAudioPump } from "./audio-pump.js";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import { createFaceTimeCallTrace, toBoth } from "./call-trace.js";
+import { createCallerNoiseGate } from "./caller-noise-gate.js";
 import type { FaceTimeConfig } from "./config.js";
+import { createFaceTimeInitialGreeting } from "./initial-greeting.js";
 import { resolveFaceTimeCallRecordsDir } from "./plugin-paths.js";
 import { createFaceTimeConsultController } from "./talk-consult-controller.js";
 import {
@@ -33,14 +35,6 @@ import {
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
 import { createFaceTimeVision } from "./talk-vision.js";
-
-// The carrier can report active before its newly enabled media route is audible.
-// Give that route one short settling window. Only a real caller transcript may
-// cancel the greeting because raw VAD can fire on route noise and never report a
-// matching stop event, which would otherwise leave an answered call silent.
-const FACETIME_INITIAL_GREETING =
-  "Greet the caller briefly, introduce yourself using your configured identity, and ask how you can help.";
-const FACETIME_GREETING_MEDIA_SETTLE_MS = 100;
 
 export async function startFaceTimeTalkDriver(params: {
   config: FaceTimeConfig;
@@ -146,29 +140,11 @@ export async function startFaceTimeTalkDriver(params: {
     startupFailureDeferred.reject(error);
   };
 
-  let timer: NodeJS.Timeout | undefined;
-  let dismissed = false;
-  const initialGreeting = {
-    instructions: FACETIME_INITIAL_GREETING,
-    schedule() {
-      if (dismissed || timer) {
-        return;
-      }
-      timer = setTimeout(() => {
-        timer = undefined;
-        dismissed = true;
-        if (!stopped && !mediaSuspended && activated && providerReady) {
-          bridge?.triggerGreeting(FACETIME_INITIAL_GREETING);
-        }
-      }, FACETIME_GREETING_MEDIA_SETTLE_MS);
-      timer.unref?.();
-    },
-    cancel() {
-      dismissed = true;
-      clearTimeout(timer);
-      timer = undefined;
-    },
-  };
+  const initialGreeting = createFaceTimeInitialGreeting((instructions) => {
+    if (!stopped && !mediaSuspended && activated && providerReady) {
+      bridge?.triggerGreeting(instructions);
+    }
+  });
 
   const reportFailure = (error: Error): Promise<boolean> => {
     if (failurePromise) {
@@ -375,6 +351,9 @@ export async function startFaceTimeTalkDriver(params: {
   });
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
+  const callerVoice = createCallerNoiseGate((open) =>
+    trace.event(open ? "caller voice gate opened" : "caller voice gate closed"),
+  );
   const pump = startFaceTimeAudioPump({
     captureBinary: params.captureBinary,
     logger: params.logger,
@@ -397,7 +376,11 @@ export async function startFaceTimeTalkDriver(params: {
           payload: { byteLength: audio.byteLength },
         });
       }
-      bridge?.sendAudio(audio);
+      // The recording and the meter keep the line as it was; the model hears the voice only.
+      const voice = callerVoice(audio);
+      if (voice.byteLength > 0) {
+        bridge?.sendAudio(voice);
+      }
     },
     onSuppressionLost(error) {
       void reportFailure(error);
