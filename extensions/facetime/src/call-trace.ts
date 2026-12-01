@@ -2,6 +2,7 @@ import { createWriteStream, mkdirSync, readdirSync, rmSync, writeFile } from "no
 import { join } from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
+import { createFaceTimeCallRecording } from "./call-recording.js";
 
 const METER_INTERVAL_MS = 1_000;
 const SILENCE_DBFS = -90;
@@ -45,6 +46,15 @@ function describe(level: Level): string {
     : `${dbfs(Math.sqrt(level.squares / level.samples)).toFixed(1)}/${dbfs(level.peak).toFixed(1)}dBFS`;
 }
 
+/** One callback that passes its arguments to each of the given ones that exists. */
+export const toBoth =
+  <Args extends unknown[]>(...callbacks: Array<((...args: Args) => void) | undefined>) =>
+  (...args: Args) => {
+    for (const callback of callbacks) {
+      callback?.(...args);
+    }
+  };
+
 /** Opens this call's folder under `recordsDir` and drops the folders of the oldest calls. */
 function openCallRecord(params: {
   recordsDir: string;
@@ -82,15 +92,19 @@ function openCallRecord(params: {
  *
  * With `recordsDir` set (the `callRecords.enabled` setting), the same timeline also goes to a
  * folder for this call, together with what was said and each frame the model looked at.
+ * With `media` as well (the `callRecords.media` setting), the folder also gets the sound of
+ * both sides and, through `movie`, the capture helper's movie of the call window.
  */
 export function createFaceTimeCallTrace(params: {
   callUUID: string;
   logger: RuntimeLogger;
   recordsDir?: string;
+  media?: boolean;
 }) {
   const startedAt = Date.now();
   const call = params.callUUID.slice(0, 8).toLowerCase();
   let record: ReturnType<typeof openCallRecord>;
+  let recording: ReturnType<typeof createFaceTimeCallRecording> | undefined;
   let meter: NodeJS.Timeout | undefined;
   let input = emptyLevel();
   let output = emptyLevel();
@@ -134,6 +148,13 @@ export function createFaceTimeCallTrace(params: {
         record?.timeline.write(
           `call ${params.callUUID} started ${new Date(startedAt).toISOString()}\n`,
         );
+        if (params.media && record) {
+          recording = createFaceTimeCallRecording({
+            dir: record.dir,
+            callUUID: params.callUUID,
+            logger: params.logger,
+          });
+        }
       }
       write("call session started");
       meter = setInterval(() => {
@@ -151,7 +172,18 @@ export function createFaceTimeCallTrace(params: {
       meter.unref();
     },
     event: write,
-    inputAudio: (pcm: Buffer) => measure(input, pcm),
+    inputAudio: (pcm: Buffer) => {
+      measure(input, pcm);
+      recording?.callerAudio(pcm);
+    },
+    /** Model audio the caller will hear, with the wall-clock time at which they hear it. */
+    heardAudio: (pcm: Buffer, startsAtMs: number) => recording?.agentAudio(pcm, startsAtMs),
+    /** Queued model audio was discarded: nothing after this moment is heard. */
+    heardAudioCleared: () => recording?.agentCleared(),
+    /** Where the capture helper should record the call window, when media is recorded. */
+    movie: () => recording && { path: recording.videoPath, onStarted: recording.videoStarted },
+    /** Closes the recording. Call it once the capture helper has exited. */
+    closeMedia: async () => await recording?.stop(),
     outputAudio: (pcm: Buffer) => {
       if (!speaking) {
         speaking = true;

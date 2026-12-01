@@ -83,6 +83,41 @@ describe("FaceTime video capture", () => {
     expect(capture.read()).toEqual({ unavailable: "FaceTime video capture is starting" });
   });
 
+  it("has the helper record a movie, and lets it close the movie before signalling it", async () => {
+    const onStarted = vi.fn();
+    const startRecording = () => {
+      capture = startFaceTimeVideoCapture({
+        captureBinary: "/libexec/facetime-video-capture",
+        logger: { ...console, warn },
+        record: { path: "/calls/one/video.mov", onStarted },
+      });
+    };
+    startRecording();
+    expect(spawnMock.mock.calls[0]?.[1].slice(-2)).toEqual(["--record", "/calls/one/video.mov"]);
+    helper.stderr.emit(
+      "data",
+      "facetime-video-capture: recording started at 1700000000250 688x1030\n",
+    );
+    expect(onStarted).toHaveBeenCalledWith(1_700_000_000_250);
+
+    // The helper closes its movie after its stdin closes, then exits by itself.
+    let stopping = capture.stop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(helper.stdinEnded).toBe(true);
+    expect(helper.kills).toEqual([]);
+    helper.emit("exit", 0, null);
+    await stopping;
+    expect(helper.kills).toEqual([]);
+
+    // One that never exits is signalled once the movie has had its time.
+    startRecording();
+    stopping = capture.stop();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await stopping;
+    expect(helper.kills).toEqual(["SIGTERM"]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("keeps only the newest frame from records split across pipe chunks", () => {
     start();
     const stream = Buffer.concat([record(jpeg(1)), record(jpeg(2)), record(jpeg(3))]);

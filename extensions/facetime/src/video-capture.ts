@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
+import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { sanitizedCaptureChildEnv, terminateProcess } from "./audio-pump.js";
 
 const FRAME_INTERVAL_MS = 2_000;
@@ -10,6 +11,8 @@ const MAX_FRAME_BYTES = 1024 * 1024;
 // The view is "current" for three capture intervals; older frames are never shown to the model.
 const FRAME_MAX_AGE_MS = FRAME_INTERVAL_MS * 3;
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+// How long a helper that records may take to close its movie after its stdin closes.
+const RECORDING_CLOSE_MS = 3_000;
 
 export type FaceTimeVideoFrame = { jpeg: Buffer; capturedAtMs: number };
 
@@ -27,6 +30,11 @@ export type FaceTimeVideoCapture = {
 export function startFaceTimeVideoCapture(params: {
   captureBinary: string;
   logger: RuntimeLogger;
+  /**
+   * Also record the call window as a movie at `path`. `onStarted` gets the wall-clock time
+   * at which the movie's first frame was shown.
+   */
+  record?: { path: string; onStarted: (atMs: number) => void };
 }): FaceTimeVideoCapture {
   const child = spawn(
     params.captureBinary,
@@ -37,6 +45,7 @@ export function startFaceTimeVideoCapture(params: {
       String(FRAME_MAX_DIMENSION_PX),
       "--jpeg-quality",
       String(FRAME_JPEG_QUALITY),
+      ...(params.record ? ["--record", params.record.path] : []),
     ],
     { env: sanitizedCaptureChildEnv(), stdio: ["pipe", "pipe", "pipe"] },
   );
@@ -47,6 +56,10 @@ export function startFaceTimeVideoCapture(params: {
   let stopped = false;
   let failed = false;
   let exited = false;
+  const exit = new Promise<void>((resolve) => {
+    child.once("exit", resolve);
+    child.once("error", () => resolve());
+  });
 
   const fail = (reason: string) => {
     if (stopped || failed) {
@@ -102,7 +115,11 @@ export function startFaceTimeVideoCapture(params: {
     stderrTail = lines.pop() ?? "";
     for (const line of lines) {
       const fatal = line.match(/facetime-video-capture: fatal:\s*(.*)$/u);
-      if (fatal) {
+      const recordingStartedAt = line.match(/facetime-video-capture: recording started at (\d+) /u);
+      if (recordingStartedAt) {
+        params.record?.onStarted(Number(recordingStartedAt[1]));
+        params.logger.info(`[facetime] ${line.trim()}`);
+      } else if (fatal) {
         fail(fatal[1]?.trim() || "video capture helper reported a fatal error");
       } else if (line.includes("facetime-video-capture: window unavailable")) {
         // The call window left the screen. Drop the last view instead of letting it go stale.
@@ -136,7 +153,13 @@ export function startFaceTimeVideoCapture(params: {
       if (!exited) {
         // The helper exits on stdin EOF; the signal covers a helper that is not reading.
         child.stdin?.end();
-        await terminateProcess(child);
+        if (params.record) {
+          // A recording helper closes its movie before it exits. Give it the time.
+          await Promise.race([exit, sleepWithAbort(RECORDING_CLOSE_MS, undefined, { ref: false })]);
+        }
+        if (!exited) {
+          await terminateProcess(child);
+        }
       }
     },
   };

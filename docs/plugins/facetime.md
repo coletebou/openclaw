@@ -239,6 +239,13 @@ call. It holds `timeline.log`, the same timeline plus what the caller and the ag
 said, and `look-NN.jpg`, each frame the agent looked at. The folders stay on the Mac,
 readable only by its user, and the newest 50 calls are kept.
 
+Set `callRecords: { enabled: true, media: true }` to record the call itself as well. The
+folder then also holds `caller.pcm` and `agent.pcm` (each side's voice as raw 24 kHz mono
+PCM16, on one clock), `video.mov` (a movie of the FaceTime call window, when vision is
+on) and `recording.json`, which is written last and says when each file starts. Recording
+runs behind the call and never delays it. Nothing leaves the Mac: compressing, moving or
+deleting recordings is yours to arrange, and a long call's files are large.
+
 ## Prepare the Mac
 
 After saving your configuration, restart the Gateway and run setup:
