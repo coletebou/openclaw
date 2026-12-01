@@ -138,7 +138,12 @@ describe("FaceTime avatar feed", () => {
 
   it("streams call state and scheduled voice levels to a viewer and clears them on clear", async () => {
     const viewer = watch();
-    expect(await viewer.next()).toEqual({ type: "hello", now: expect.any(Number), call: "idle" });
+    expect(await viewer.next()).toEqual({
+      type: "hello",
+      now: expect.any(Number),
+      call: "idle",
+      think: false,
+    });
 
     feed.sink.setCallActive(true);
     feed.sink.setCallActive(true);
@@ -159,6 +164,35 @@ describe("FaceTime avatar feed", () => {
     // A viewer that connects mid-call learns the current state from its first message.
     feed.sink.setCallActive(true);
     expect(await watch().next()).toMatchObject({ type: "hello", call: "active" });
+  });
+
+  it("tells a viewer when the caller is heard, when the agent thinks, and when it looks", async () => {
+    const viewer = watch();
+    await viewer.next();
+
+    feed.sink.setCallActive(true);
+    feed.sink.hear(Buffer.alloc(2_400 * 2)); // the caller's silence sends nothing
+    feed.sink.hear(speech());
+    feed.sink.providerEvent("input_audio_buffer.speech_stopped");
+    feed.sink.providerEvent("input_audio_buffer.speech_stopped");
+    // A look ends one response and answers in the next: the wait is not over yet.
+    feed.sink.providerEvent("response.done");
+    const lateViewer = watch();
+    expect(await lateViewer.next()).toMatchObject({ type: "hello", call: "active", think: true });
+    feed.sink.glance();
+    feed.sink.speak(speech(), 1_700_000_000_000); // an answer ends the thinking
+
+    expect(await viewer.next()).toEqual({ type: "call", state: "active" });
+    expect(await viewer.next()).toEqual({
+      type: "hear",
+      at: expect.any(Number),
+      hopMs: 20,
+      levels: [100, 100, 100, 100, 100],
+    });
+    expect(await viewer.next()).toEqual({ type: "think", on: true });
+    expect(await viewer.next()).toEqual({ type: "glance" });
+    expect(await viewer.next()).toEqual({ type: "think", on: false });
+    expect(await viewer.next()).toMatchObject({ type: "speak" });
   });
 
   it("closes a viewer that sends anything, without disturbing the others", async () => {

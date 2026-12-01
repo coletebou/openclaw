@@ -234,12 +234,22 @@ the voice the same way.
 Server to page, JSON text frames. The page sends nothing; a viewer that sends a
 message is closed.
 
-| Message                                                    | Meaning                                          |
-| ---------------------------------------------------------- | ------------------------------------------------ |
-| `{"type":"hello","now":<ms>,"call":"idle"\|"active"}`      | Sent on connect. `now` aligns the page's clock.  |
-| `{"type":"call","state":"idle"\|"active"}`                 | The call started or its media stopped.           |
-| `{"type":"speak","at":<ms>,"hopMs":20,"levels":[l,l,...]}` | Voice levels; level _i_ plays at `at + i*hopMs`. |
-| `{"type":"clear"}`                                         | Discard scheduled levels now.                    |
+| Message                                                                   | Meaning                                                                                                      |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `{"type":"hello","now":<ms>,"call":"idle"\|"active","think":true\|false}` | Sent on connect. `now` aligns the page's clock.                                                              |
+| `{"type":"call","state":"idle"\|"active"}`                                | The call started or its media stopped.                                                                       |
+| `{"type":"speak","at":<ms>,"hopMs":20,"levels":[l,l,...]}`                | Voice levels; level _i_ plays at `at + i*hopMs`.                                                             |
+| `{"type":"clear"}`                                                        | Discard scheduled levels now.                                                                                |
+| `{"type":"hear","at":<ms>,"hopMs":20,"levels":[l,l,...]}`                 | The caller's voice levels, sent as they arrive.                                                              |
+| `{"type":"think","on":true\|false}`                                       | On when the caller stops, off when the agent speaks or the caller carries on. A call going idle ends it too. |
+| `{"type":"glance"}`                                                       | The agent took a look through the camera.                                                                    |
+
+`think` relies on the realtime provider announcing when the caller starts and stops speaking.
+OpenAI does; with a provider that does not (Google today), `think` stays off and the other
+messages work as described.
+
+The shipped page reacts to the agent's voice only and ignores the last three. They are for
+other viewers of the feed, such as a native camera that draws its own avatar.
 
 Page URL parameters: `demo=1` animates without a call, for placing the source in
 OBS. `offsetMs` trims the light against the video path's delay.

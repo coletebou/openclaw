@@ -34,6 +34,18 @@ export type FaceTimeAvatarSink = {
   setCallActive: (active: boolean) => void;
   speak: (audio: Buffer, startsAtMs: number) => void;
   clear: () => void;
+  /** The caller's audio as it arrives. Viewers get its loudness, never the audio. */
+  hear: (audio: Buffer) => void;
+  /**
+   * A realtime provider event, by type. The feed reads from these when the agent is thinking:
+   * from the caller stopping until the agent speaks or the caller carries on. A response that
+   * ends is not the end of the wait: a look or a consult ends one response and answers in the
+   * next. An answer with no speech at all therefore reads as thinking until the caller speaks.
+   * A provider that does not announce the caller's speech boundaries never starts it.
+   */
+  providerEvent: (type: string) => void;
+  /** The agent took a look through the camera. */
+  glance: () => void;
 };
 
 // The page and feed carry no secrets, but they show when the agent is on a call and speaking.
@@ -48,15 +60,24 @@ function isLocalViewer(req: IncomingMessage): boolean {
 
 /**
  * Serves the avatar page, its loop video and its view-only WebSocket feed on the Gateway.
- * Viewers receive the call state and scheduled voice levels; they send nothing back.
+ * Viewers receive the call state, voice levels for both sides, and when the agent is thinking
+ * or taking a look; they send nothing back.
  */
 export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
   const viewers = new Set<WebSocket>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const analyze = createVoiceLevelAnalyzer();
+  const analyzeHeard = createVoiceLevelAnalyzer();
   let callActive = false;
+  let thinking = false;
   let page: Promise<string> | undefined;
 
+  const setThinking = (next: boolean) => {
+    if (thinking !== next) {
+      thinking = next;
+      broadcast({ type: "think", on: next });
+    }
+  };
   const broadcast = (message: Record<string, unknown>) => {
     if (viewers.size === 0) {
       return;
@@ -110,7 +131,12 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
         viewer.on("close", () => viewers.delete(viewer));
         viewer.on("message", () => viewer.close(1003, "view_only"));
         viewer.send(
-          JSON.stringify({ type: "hello", now: Date.now(), call: callActive ? "active" : "idle" }),
+          JSON.stringify({
+            type: "hello",
+            now: Date.now(),
+            call: callActive ? "active" : "idle",
+            think: thinking,
+          }),
         );
       });
       return true;
@@ -121,9 +147,13 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
           return;
         }
         callActive = active;
+        if (!active) {
+          thinking = false;
+        }
         broadcast({ type: "call", state: active ? "active" : "idle" });
       },
       speak(audio, startsAtMs) {
+        setThinking(false);
         // Analysis keeps the loudness reference current even while nobody is watching.
         const levels = analyze(audio);
         if (levels.length > 0) {
@@ -137,6 +167,23 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
       },
       clear() {
         broadcast({ type: "clear" });
+      },
+      hear(audio) {
+        const levels = analyzeHeard(audio);
+        // Most of a call is the caller's silence, and viewers treat no message as silence.
+        if (levels.some((level) => level > 0)) {
+          broadcast({ type: "hear", at: Date.now(), hopMs: VOICE_LEVEL_HOP_MS, levels });
+        }
+      },
+      providerEvent(type) {
+        if (type === "input_audio_buffer.speech_stopped") {
+          setThinking(true);
+        } else if (type === "input_audio_buffer.speech_started") {
+          setThinking(false);
+        }
+      },
+      glance() {
+        broadcast({ type: "glance" });
       },
     } satisfies FaceTimeAvatarSink,
     close() {

@@ -380,6 +380,7 @@ export async function startFaceTimeTalkDriver(params: {
         return;
       }
       trace.inputAudio(audio);
+      params.avatar?.hear(audio);
       callMediaTimestampMs += audio.byteLength / 2 / 24;
       if (!talk.outputAudioActive) {
         bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
@@ -456,6 +457,7 @@ export async function startFaceTimeTalkDriver(params: {
             ensureTurn,
             remember,
             trace: trace.looked,
+            onLook: params.avatar?.glance,
           });
         } else {
           params.logger.warn(
@@ -557,6 +559,7 @@ export async function startFaceTimeTalkDriver(params: {
             return;
           }
           trace.providerEvent(event);
+          params.avatar?.providerEvent(event.type);
           if (!(event.direction === "client" && event.type === "input_audio_buffer.append")) {
             remember({
               type: "health.changed",
