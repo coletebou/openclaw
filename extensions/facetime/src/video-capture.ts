@@ -60,6 +60,20 @@ export function startFaceTimeVideoCapture(params: {
     child.once("exit", resolve);
     child.once("error", () => resolve());
   });
+  let closing: Promise<void> | undefined;
+  // Shared by stop and fail so a capture fault never kills a helper mid-way through its movie.
+  const close = () =>
+    (closing ??= (async () => {
+      // The helper exits on stdin EOF; the signal covers a helper that is not reading.
+      child.stdin?.end();
+      if (params.record) {
+        // A recording helper closes its movie before it exits. Give it the time.
+        await Promise.race([exit, sleepWithAbort(RECORDING_CLOSE_MS, undefined, { ref: false })]);
+      }
+      if (!exited) {
+        await terminateProcess(child);
+      }
+    })());
 
   const fail = (reason: string) => {
     if (stopped || failed) {
@@ -73,7 +87,7 @@ export function startFaceTimeVideoCapture(params: {
       `[facetime] video capture stopped; the call continues without it: ${reason}`,
     );
     if (!exited) {
-      void terminateProcess(child);
+      void close();
     }
   };
 
@@ -150,16 +164,8 @@ export function startFaceTimeVideoCapture(params: {
       stopped = true;
       latest = undefined;
       pending = Buffer.alloc(0);
-      if (!exited) {
-        // The helper exits on stdin EOF; the signal covers a helper that is not reading.
-        child.stdin?.end();
-        if (params.record) {
-          // A recording helper closes its movie before it exits. Give it the time.
-          await Promise.race([exit, sleepWithAbort(RECORDING_CLOSE_MS, undefined, { ref: false })]);
-        }
-        if (!exited) {
-          await terminateProcess(child);
-        }
+      if (closing || !exited) {
+        await close();
       }
     },
   };
