@@ -379,7 +379,7 @@ export async function startFaceTimeTalkDriver(params: {
       const openSession = (
         provider: typeof resolved,
         opening: FaceTimeSessionOpening,
-        history?: RealtimeVoiceTranscriptEntry[],
+        handoverVoice?: string,
       ) => {
         // Unset while the provider creates the session: the call's first session is its own from
         // the first callback on, and a later one is not until it is adopted.
@@ -400,7 +400,7 @@ export async function startFaceTimeTalkDriver(params: {
             bootstrapContext,
             toolPolicy: params.config.realtime.toolPolicy,
             ...can,
-            history,
+            handover: handoverVoice ? { voice: handoverVoice, history: transcript } : undefined,
           }),
           autoRespondToAudio: true,
           triggerGreetingOnReady: false,
@@ -578,7 +578,7 @@ export async function startFaceTimeTalkDriver(params: {
               agentId: consultAgentId,
               voice: name,
             }),
-          open: (provider, opening) => openSession(provider, opening, transcript),
+          open: openSession,
           adopt(session) {
             const retired = bridge;
             // What the retiring session was saying or waiting for ends with it.

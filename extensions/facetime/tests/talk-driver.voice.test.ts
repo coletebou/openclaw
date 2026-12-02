@@ -78,7 +78,7 @@ describe("FaceTime talk driver voice", () => {
     expect(mocks.bridge.submitToolResult).toHaveBeenLastCalledWith("call-voice", {
       ok: true,
       voice: "cedar",
-      changed: false,
+      message: "You are already speaking in cedar. Nothing needs to change.",
     });
     expect(mocks.consult).not.toHaveBeenCalled();
     expect(sessions).toHaveLength(1);
@@ -114,6 +114,9 @@ describe("FaceTime talk driver voice", () => {
     );
     // The new session knows what was said, as quoted history that cannot pass for instructions.
     expect(next?.params.instructions).toContain('"text":"Use \\u003cmarin\\u003e instead"');
+    // It is told the request is done, so it does not ask for the same voice again.
+    expect(next?.params.instructions).toContain("you now speak as marin");
+    expect(first?.instructions).not.toContain("you now speak as");
     expect(next?.params.tools?.map((tool) => tool.name)).toContain("facetime_voice");
 
     // Until it is ready the call stays on the first session, and the new one is silent.
