@@ -10,7 +10,6 @@ import {
   recordRealtimeVoiceTranscript,
   recordTalkObservabilityEvent,
   type RealtimeVoiceBridgeSession,
-  type RealtimeVoiceResponseOutcome,
   type RealtimeVoiceTranscriptEntry,
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -28,13 +27,20 @@ import {
   buildRealtimeInstructions,
   faceTimeCallTools,
   FACETIME_LOOK_TOOL_NAME,
+  FACETIME_VOICE_TOOL_NAME,
   INPUT_AUDIO_STATUS_INTERVAL_MS,
   MAX_TRANSCRIPT_CHARS,
   MAX_TRANSCRIPT_ENTRY_CHARS,
   REALTIME_READY_TIMEOUT_MS,
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
+import { createFaceTimeResponsePlayback } from "./talk-response-playback.js";
 import { createFaceTimeVision } from "./talk-vision.js";
+import {
+  createFaceTimeVoice,
+  readFaceTimeVoiceCatalog,
+  type FaceTimeSessionOpening,
+} from "./talk-voice.js";
 
 export async function startFaceTimeTalkDriver(params: {
   config: FaceTimeConfig;
@@ -93,6 +99,7 @@ export async function startFaceTimeTalkDriver(params: {
   let mediaSuspended = false;
   let bridge: RealtimeVoiceBridgeSession | undefined;
   let vision: ReturnType<typeof createFaceTimeVision> | undefined;
+  let voiceSwitch: ReturnType<typeof createFaceTimeVoice> | undefined;
   const trace = createFaceTimeCallTrace({
     callUUID: params.callUUID,
     logger: params.logger,
@@ -100,18 +107,7 @@ export async function startFaceTimeTalkDriver(params: {
     media: params.config.callRecords.media,
   });
   let lastInputAudioStatusAt = 0;
-  let callMediaTimestampMs = 0;
   let modelMediaGeneration = 1;
-  let response:
-    | {
-        id?: string;
-        startTimestampMs: number;
-        playbackStartFrame: number;
-        outcome?: RealtimeVoiceResponseOutcome;
-      }
-    | undefined;
-  const settledResponseIds = new Set<string>();
-  let suppressNextUnkeyedLegacyTerminal = false;
   let failurePromise: Promise<boolean> | undefined;
   let activated = false;
   let providerReady = false;
@@ -192,7 +188,7 @@ export async function startFaceTimeTalkDriver(params: {
           `[facetime] native media suspension failed: ${formatErrorMessage(error)}`,
         );
       }
-      resetResponsePlayback();
+      playback.reset();
       finishOutputAudio(reason);
       await visionStopped;
       // After the helper has closed its movie, so the manifest describes finished files.
@@ -228,102 +224,20 @@ export async function startFaceTimeTalkDriver(params: {
     talk.finishOutputAudio({ payload: { reason } });
   };
   const endTurn = (reason: string) => talk.endTurn({ payload: { reason } }).ok;
-  const playedCurrentResponseMs = () =>
-    response === undefined
-      ? 0
-      : Math.max(0, ((pump?.playedAudioFrames() ?? 0) - response.playbackStartFrame) / 24);
-  const resetResponsePlayback = () => {
-    response = undefined;
-  };
-  const finishDrainedResponse = () => {
-    const current = response;
-    if (!current || current.outcome?.status !== "completed") {
-      return;
-    }
-    callMediaTimestampMs = Math.max(
-      callMediaTimestampMs,
-      current.startTimestampMs + playedCurrentResponseMs(),
-    );
-    bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
-    rememberSettledResponse(current.id);
-    trace.speechEnded("model finished speaking");
-    resetResponsePlayback();
-    finishOutputAudio("playback-drained");
-    endTurn("completed");
-  };
-  const rememberSettledResponse = (responseId: string | undefined) => {
-    if (!responseId) {
-      return;
-    }
-    settledResponseIds.add(responseId);
-    if (settledResponseIds.size > 64) {
-      const oldest = settledResponseIds.values().next().value;
-      if (oldest) {
-        settledResponseIds.delete(oldest);
-      }
-    }
-  };
-  const startResponse = (responseId?: string) => {
-    if (response && responseId && response.id === responseId) {
-      return;
-    }
-    if (response && responseId && !response.id) {
-      response.id = responseId;
-      return;
-    }
-    if (response) {
-      trace.speechEnded("response superseded");
-      pump?.clearOutputAudio();
-      finishOutputAudio("response-superseded");
-      endTurn("response-superseded");
-    }
-    response = {
-      id: responseId,
-      startTimestampMs: callMediaTimestampMs,
-      playbackStartFrame: pump?.playedAudioFrames() ?? 0,
-    };
-    bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
-  };
-  const finishResponseOutcome = (outcome: RealtimeVoiceResponseOutcome, typed: boolean) => {
-    if (outcome.responseId && settledResponseIds.has(outcome.responseId)) {
-      return;
-    }
-    if (outcome.responseId && response?.id && outcome.responseId !== response.id) {
-      return;
-    }
-    if (!response) {
-      startResponse(outcome.responseId);
-    }
-    if (!response) {
-      return;
-    }
-    response.outcome = outcome;
-    if (!outcome.responseId && typed) {
-      suppressNextUnkeyedLegacyTerminal = true;
-    }
-    if (outcome.status === "completed") {
-      pump?.finishOutputAudio();
-      if ((pump?.queuedAudioFrames() ?? 0) <= 0) {
-        finishDrainedResponse();
-      }
-      return;
-    }
-    trace.speechEnded(`response ${outcome.status}`);
-    pump?.clearOutputAudio();
-    if (outcome.status === "failed" || outcome.status === "incomplete") {
-      remember({ type: "session.error", payload: outcome, final: true });
-    }
-    rememberSettledResponse(outcome.responseId);
-    finishOutputAudio(outcome.status);
-    endTurn(outcome.status);
-    resetResponsePlayback();
-  };
+  const playback = createFaceTimeResponsePlayback({
+    getPump: () => pump,
+    getBridge: () => bridge,
+    speechEnded: (reason) => trace.speechEnded(reason),
+    remember,
+    finishOutputAudio,
+    endTurn,
+  });
   const resetProviderContinuity = () => {
     modelMediaGeneration += 1;
     consultController.abortForClose();
     trace.speechEnded("provider continuity reset");
     pump?.clearOutputAudio();
-    resetResponsePlayback();
+    playback.reset();
     finishOutputAudio("continuity-reset");
     endTurn("continuity-reset");
   };
@@ -363,9 +277,9 @@ export async function startFaceTimeTalkDriver(params: {
       }
       trace.inputAudio(audio);
       params.avatar?.hear(audio);
-      callMediaTimestampMs += audio.byteLength / 2 / 24;
+      const mediaTimestampMs = playback.advanceMedia(audio.byteLength / 2 / 24);
       if (!talk.outputAudioActive) {
-        bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
+        bridge?.setMediaTimestamp(Math.floor(mediaTimestampMs));
       }
       const now = Date.now();
       if (now - lastInputAudioStatusAt >= INPUT_AUDIO_STATUS_INTERVAL_MS) {
@@ -399,11 +313,11 @@ export async function startFaceTimeTalkDriver(params: {
       }
       return safeToClose;
     },
-    onPlaybackDrained: finishDrainedResponse,
+    onPlaybackDrained: playback.finishDrained,
     onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
     onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
-  trace.start({ heardMs: playedCurrentResponseMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
+  trace.start({ heardMs: playback.playedMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
   const providerConnect = (async () => {
     let removeAbortListener: (() => void) | undefined;
     const interrupted = new Promise<never>((_resolve, reject) => {
@@ -453,175 +367,235 @@ export async function startFaceTimeTalkDriver(params: {
           );
         }
       }
-      const can = { vision: vision !== undefined, avatar: params.avatar !== undefined };
-      bridge = createRealtimeVoiceBridgeSession({
-        provider: resolved.provider,
-        capabilities: resolved.capabilities,
-        cfg: params.fullConfig,
-        agentId: consultAgentId,
-        providerConfig: resolved.providerConfig,
-        audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-        // Configured voice/personality instructions remain customizable, but the
-        // authoritative-agent boundary must not disappear when they are replaced.
-        instructions: buildRealtimeInstructions({
-          instructions: params.config.realtime.instructions,
-          bootstrapContext,
-          toolPolicy: params.config.realtime.toolPolicy,
-          ...can,
-        }),
-        autoRespondToAudio: true,
-        triggerGreetingOnReady: false,
-        initialGreetingInstructions: initialGreeting.instructions,
-        markStrategy: "ack-immediately",
-        tools: faceTimeCallTools(params.config.realtime.toolPolicy, can),
-        audioSink: {
-          isOpen: () => !stopped && !mediaSuspended,
-          sendAudio(audio, metadata) {
-            if (stopped || mediaSuspended) {
+      const catalog = readFaceTimeVoiceCatalog(resolved);
+      const can = {
+        vision: vision !== undefined,
+        avatar: params.avatar !== undefined,
+        // A model that cannot call tools, such as GPT-Live, could never use the voice tool.
+        voice: catalog.voices.length > 0 && resolved.capabilities?.supportsToolCalls !== false,
+      };
+      // A voice change opens a second provider session and retires the first, so a session's
+      // callbacks act only while it is the one the call speaks through. Until it is adopted, a
+      // session reports to whoever opened it.
+      const openSession = (
+        provider: typeof resolved,
+        opening: FaceTimeSessionOpening,
+        handoverVoice?: string,
+      ) => {
+        // Unset while the provider creates the session: the call's first session is its own from
+        // the first callback on, and a later one is not until it is adopted.
+        const own: { session?: RealtimeVoiceBridgeSession } = {};
+        const mine = () => bridge === own.session;
+        const live = () => !stopped && !mediaSuspended && mine();
+        own.session = createRealtimeVoiceBridgeSession({
+          provider: provider.provider,
+          capabilities: provider.capabilities,
+          cfg: params.fullConfig,
+          agentId: consultAgentId,
+          providerConfig: provider.providerConfig,
+          audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+          // Configured voice/personality instructions remain customizable, but the
+          // authoritative-agent boundary must not disappear when they are replaced.
+          instructions: buildRealtimeInstructions({
+            instructions: params.config.realtime.instructions,
+            bootstrapContext,
+            toolPolicy: params.config.realtime.toolPolicy,
+            ...can,
+            handover: handoverVoice ? { voice: handoverVoice, history: transcript } : undefined,
+          }),
+          autoRespondToAudio: true,
+          triggerGreetingOnReady: false,
+          initialGreetingInstructions: initialGreeting.instructions,
+          markStrategy: "ack-immediately",
+          tools: faceTimeCallTools(params.config.realtime.toolPolicy, can),
+          audioSink: {
+            isOpen: live,
+            sendAudio(audio, metadata) {
+              if (!live()) {
+                return;
+              }
+              const turnId = ensureTurn();
+              playback.startIfIdle();
+              trace.outputAudio(audio);
+              talk.startOutputAudio({ turnId, payload: { callUUID: params.callUUID } });
+              remember({
+                type: "output.audio.delta",
+                turnId,
+                payload: { byteLength: audio.byteLength },
+              });
+              pump?.writeOutputAudio(audio, metadata);
+            },
+            getPlaybackState: () => pump.getPlaybackState(),
+            clearAudio() {
+              if (!live()) {
+                return;
+              }
+              trace.speechEnded("model audio cleared");
+              pump?.clearOutputAudio();
+              playback.reset();
+              finishOutputAudio("clear");
+            },
+          },
+          onTranscript(role, text, final) {
+            if (!live()) {
               return;
             }
             const turnId = ensureTurn();
-            if (!response) {
-              startResponse();
-            }
-            trace.outputAudio(audio);
-            talk.startOutputAudio({ turnId, payload: { callUUID: params.callUUID } });
             remember({
-              type: "output.audio.delta",
+              type:
+                role === "assistant"
+                  ? final
+                    ? "output.text.done"
+                    : "output.text.delta"
+                  : final
+                    ? "transcript.done"
+                    : "transcript.delta",
               turnId,
-              payload: { byteLength: audio.byteLength },
+              payload: role === "assistant" ? { text } : { role, text },
+              final,
             });
-            pump?.writeOutputAudio(audio, metadata);
+            if (role === "user" && final) {
+              if (text.trim()) {
+                initialGreeting.cancel();
+              } else {
+                initialGreeting.schedule();
+              }
+              remember({
+                type: "input.audio.committed",
+                turnId,
+                payload: { callUUID: params.callUUID },
+                final: true,
+              });
+            }
+            if (final) {
+              trace.said(role, text);
+              appendTranscript({ role, text });
+            }
           },
-          getPlaybackState: () => pump.getPlaybackState(),
-          clearAudio() {
+          onEvent(event) {
+            if (!live()) {
+              return;
+            }
+            trace.providerEvent(event);
+            params.avatar?.providerEvent(event.type);
+            if (!(event.direction === "client" && event.type === "input_audio_buffer.append")) {
+              remember({
+                type: "health.changed",
+                payload: {
+                  name: `${event.direction}:${event.type}`,
+                  message: event.detail,
+                },
+              });
+            }
+            if (event.type === "response.created") {
+              playback.start(event.responseId);
+            } else if (event.type === "session.continuity.reset") {
+              resetProviderContinuity();
+            } else if (event.type === "response.done") {
+              playback.finishUntyped(event.responseId);
+            } else if (event.type === "error") {
+              remember({
+                type: "session.error",
+                payload: { message: event.detail ?? "Realtime provider error" },
+                final: true,
+              });
+            }
+          },
+          onResponseDone(outcome) {
+            if (mine()) {
+              playback.finish(outcome, true);
+            }
+          },
+          async onToolCall(event) {
+            if (!live()) {
+              return;
+            }
+            if (vision && event.name === FACETIME_LOOK_TOOL_NAME) {
+              await vision.handleLook(event);
+            } else if (voiceSwitch && event.name === FACETIME_VOICE_TOOL_NAME) {
+              await voiceSwitch.handleTool(event);
+            } else {
+              await consultController.handleToolCall(event);
+            }
+          },
+          onReady() {
+            trace.event("provider session ready");
+            if (!stopped && !mediaSuspended) {
+              remember({ type: "session.ready", payload: { callUUID: params.callUUID } });
+              opening.ready();
+            }
+          },
+          onError(error) {
             if (stopped || mediaSuspended) {
               return;
             }
-            trace.speechEnded("model audio cleared");
-            pump?.clearOutputAudio();
-            resetResponsePlayback();
-            finishOutputAudio("clear");
+            if (mine()) {
+              remember({
+                type: "session.error",
+                payload: { message: formatErrorMessage(error) },
+                final: true,
+              });
+              params.logger.warn(`[facetime] realtime bridge failed: ${formatErrorMessage(error)}`);
+            }
+            opening.failed(error);
           },
-        },
-        onTranscript(role, text, final) {
-          if (stopped || mediaSuspended) {
-            return;
-          }
-          const turnId = ensureTurn();
-          remember({
-            type:
-              role === "assistant"
-                ? final
-                  ? "output.text.done"
-                  : "output.text.delta"
-                : final
-                  ? "transcript.done"
-                  : "transcript.delta",
-            turnId,
-            payload: role === "assistant" ? { text } : { role, text },
-            final,
-          });
-          if (role === "user" && final) {
-            if (text.trim()) {
-              initialGreeting.cancel();
-            } else {
-              initialGreeting.schedule();
+          onClose(reason) {
+            if (stopped || mediaSuspended) {
+              return;
             }
-            remember({
-              type: "input.audio.committed",
-              turnId,
-              payload: { callUUID: params.callUUID },
-              final: true,
-            });
-          }
-          if (final) {
-            trace.said(role, text);
-            appendTranscript({ role, text });
-          }
-        },
-        onEvent(event) {
-          if (stopped || mediaSuspended) {
-            return;
-          }
-          trace.providerEvent(event);
-          params.avatar?.providerEvent(event.type);
-          if (!(event.direction === "client" && event.type === "input_audio_buffer.append")) {
-            remember({
-              type: "health.changed",
-              payload: {
-                name: `${event.direction}:${event.type}`,
-                message: event.detail,
-              },
-            });
-          }
-          if (event.type === "response.created") {
-            startResponse(event.responseId);
-          } else if (event.type === "session.continuity.reset") {
+            const error = new Error(`Realtime bridge closed unexpectedly: ${reason}`);
+            if (!mine()) {
+              // A session that lost the call, or never got it, ends without ending the call.
+              opening.failed(error);
+              return;
+            }
+            finishOutputAudio(reason);
+            remember({ type: "session.closed", payload: { reason }, final: true });
+            signalStartupFailure(error);
+            void (async () => {
+              await suspendMedia("provider-closed");
+              const safeToClose = await reportFailure(error);
+              if (safeToClose) {
+                await close("provider-closed");
+              }
+            })();
+          },
+        });
+        return own.session;
+      };
+      if (can.voice) {
+        voiceSwitch = createFaceTimeVoice({
+          ...catalog,
+          logger: params.logger,
+          getBridge: () => bridge,
+          ensureTurn,
+          remember,
+          trace: trace.event,
+          callEnded: mediaSuspendedPromise,
+          resolve: (name) =>
+            resolveFaceTimeRealtimeProvider({
+              config: params.config,
+              fullConfig: params.fullConfig,
+              agentId: consultAgentId,
+              voice: name,
+            }),
+          open: openSession,
+          adopt(session) {
+            const retired = bridge;
+            // What the retiring session was saying or waiting for ends with it.
             resetProviderContinuity();
-          } else if (event.type === "response.done") {
-            if (!event.responseId && suppressNextUnkeyedLegacyTerminal) {
-              suppressNextUnkeyedLegacyTerminal = false;
-            } else {
-              finishResponseOutcome(
-                {
-                  status: "completed",
-                  ...(event.responseId ? { responseId: event.responseId } : {}),
-                },
-                false,
-              );
-            }
-          } else if (event.type === "error") {
-            remember({
-              type: "session.error",
-              payload: { message: event.detail ?? "Realtime provider error" },
-              final: true,
-            });
-          }
-        },
-        onResponseDone(outcome) {
-          finishResponseOutcome(outcome, true);
-        },
-        onToolCall: (event) =>
-          vision && event.name === FACETIME_LOOK_TOOL_NAME && !stopped && !mediaSuspended
-            ? vision.handleLook(event)
-            : consultController.handleToolCall(event),
-        onReady() {
-          trace.event("provider session ready");
-          if (!stopped && !mediaSuspended) {
-            remember({ type: "session.ready", payload: { callUUID: params.callUUID } });
-            providerReadyDeferred.resolve();
-          }
-        },
-        onError(error) {
-          if (stopped || mediaSuspended) {
-            return;
-          }
-          remember({
-            type: "session.error",
-            payload: { message: formatErrorMessage(error) },
-            final: true,
-          });
-          params.logger.warn(`[facetime] realtime bridge failed: ${formatErrorMessage(error)}`);
+            initialGreeting.cancel();
+            bridge = session;
+            return retired;
+          },
+        });
+      }
+      bridge = openSession(resolved, {
+        ready: () => providerReadyDeferred.resolve(),
+        failed(error) {
           if (!providerReady && !startupSettled) {
             signalStartupFailure(error);
           }
-        },
-        onClose(reason) {
-          if (stopped || mediaSuspended) {
-            return;
-          }
-          finishOutputAudio(reason);
-          remember({ type: "session.closed", payload: { reason }, final: true });
-          const error = new Error(`Realtime bridge closed unexpectedly: ${reason}`);
-          signalStartupFailure(error);
-          void (async () => {
-            await suspendMedia("provider-closed");
-            const safeToClose = await reportFailure(error);
-            if (safeToClose) {
-              await close("provider-closed");
-            }
-          })();
         },
       });
       if (vision && !bridge.bridge.sendImage) {
