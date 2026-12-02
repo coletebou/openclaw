@@ -166,6 +166,19 @@ want to follow changes to the provider's default voice.
 If `realtime.provider` is omitted, the registered realtime providers select the
 provider automatically. OpenAI is an example here, not the plugin's default.
 
+During a call you can ask the agent which voices it has, or ask it to switch to
+one by name. A realtime session cannot change its voice once it has spoken, so the
+call moves to a new provider session in the voice you asked for. The agent keeps
+what was said so far and confirms the change in its new voice. Whatever it was
+saying at that moment is cut off, and an agent request still running is dropped, so
+ask again if you were waiting on one. The new voice lasts until the call ends; the
+next call starts in `realtime.voice` again. If the new session cannot start, the
+call carries on in the voice it had and the agent says so.
+
+This works when the realtime provider lists voices for the selected model; it needs
+no setting. The [call timeline](#call-timeline-and-records) records each change as
+`voice changed: <old> -> <new>`.
+
 ### See the caller and show an avatar
 
 Two optional features extend a video call. Both are off by default and neither can
