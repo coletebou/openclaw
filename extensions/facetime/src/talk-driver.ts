@@ -10,7 +10,6 @@ import {
   recordRealtimeVoiceTranscript,
   recordTalkObservabilityEvent,
   type RealtimeVoiceBridgeSession,
-  type RealtimeVoiceResponseOutcome,
   type RealtimeVoiceTranscriptEntry,
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -34,6 +33,7 @@ import {
   REALTIME_READY_TIMEOUT_MS,
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
+import { createFaceTimeResponsePlayback } from "./talk-response-playback.js";
 import { createFaceTimeVision } from "./talk-vision.js";
 
 export async function startFaceTimeTalkDriver(params: {
@@ -100,18 +100,7 @@ export async function startFaceTimeTalkDriver(params: {
     media: params.config.callRecords.media,
   });
   let lastInputAudioStatusAt = 0;
-  let callMediaTimestampMs = 0;
   let modelMediaGeneration = 1;
-  let response:
-    | {
-        id?: string;
-        startTimestampMs: number;
-        playbackStartFrame: number;
-        outcome?: RealtimeVoiceResponseOutcome;
-      }
-    | undefined;
-  const settledResponseIds = new Set<string>();
-  let suppressNextUnkeyedLegacyTerminal = false;
   let failurePromise: Promise<boolean> | undefined;
   let activated = false;
   let providerReady = false;
@@ -192,7 +181,7 @@ export async function startFaceTimeTalkDriver(params: {
           `[facetime] native media suspension failed: ${formatErrorMessage(error)}`,
         );
       }
-      resetResponsePlayback();
+      playback.reset();
       finishOutputAudio(reason);
       await visionStopped;
       // After the helper has closed its movie, so the manifest describes finished files.
@@ -228,102 +217,20 @@ export async function startFaceTimeTalkDriver(params: {
     talk.finishOutputAudio({ payload: { reason } });
   };
   const endTurn = (reason: string) => talk.endTurn({ payload: { reason } }).ok;
-  const playedCurrentResponseMs = () =>
-    response === undefined
-      ? 0
-      : Math.max(0, ((pump?.playedAudioFrames() ?? 0) - response.playbackStartFrame) / 24);
-  const resetResponsePlayback = () => {
-    response = undefined;
-  };
-  const finishDrainedResponse = () => {
-    const current = response;
-    if (!current || current.outcome?.status !== "completed") {
-      return;
-    }
-    callMediaTimestampMs = Math.max(
-      callMediaTimestampMs,
-      current.startTimestampMs + playedCurrentResponseMs(),
-    );
-    bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
-    rememberSettledResponse(current.id);
-    trace.speechEnded("model finished speaking");
-    resetResponsePlayback();
-    finishOutputAudio("playback-drained");
-    endTurn("completed");
-  };
-  const rememberSettledResponse = (responseId: string | undefined) => {
-    if (!responseId) {
-      return;
-    }
-    settledResponseIds.add(responseId);
-    if (settledResponseIds.size > 64) {
-      const oldest = settledResponseIds.values().next().value;
-      if (oldest) {
-        settledResponseIds.delete(oldest);
-      }
-    }
-  };
-  const startResponse = (responseId?: string) => {
-    if (response && responseId && response.id === responseId) {
-      return;
-    }
-    if (response && responseId && !response.id) {
-      response.id = responseId;
-      return;
-    }
-    if (response) {
-      trace.speechEnded("response superseded");
-      pump?.clearOutputAudio();
-      finishOutputAudio("response-superseded");
-      endTurn("response-superseded");
-    }
-    response = {
-      id: responseId,
-      startTimestampMs: callMediaTimestampMs,
-      playbackStartFrame: pump?.playedAudioFrames() ?? 0,
-    };
-    bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
-  };
-  const finishResponseOutcome = (outcome: RealtimeVoiceResponseOutcome, typed: boolean) => {
-    if (outcome.responseId && settledResponseIds.has(outcome.responseId)) {
-      return;
-    }
-    if (outcome.responseId && response?.id && outcome.responseId !== response.id) {
-      return;
-    }
-    if (!response) {
-      startResponse(outcome.responseId);
-    }
-    if (!response) {
-      return;
-    }
-    response.outcome = outcome;
-    if (!outcome.responseId && typed) {
-      suppressNextUnkeyedLegacyTerminal = true;
-    }
-    if (outcome.status === "completed") {
-      pump?.finishOutputAudio();
-      if ((pump?.queuedAudioFrames() ?? 0) <= 0) {
-        finishDrainedResponse();
-      }
-      return;
-    }
-    trace.speechEnded(`response ${outcome.status}`);
-    pump?.clearOutputAudio();
-    if (outcome.status === "failed" || outcome.status === "incomplete") {
-      remember({ type: "session.error", payload: outcome, final: true });
-    }
-    rememberSettledResponse(outcome.responseId);
-    finishOutputAudio(outcome.status);
-    endTurn(outcome.status);
-    resetResponsePlayback();
-  };
+  const playback = createFaceTimeResponsePlayback({
+    getPump: () => pump,
+    getBridge: () => bridge,
+    speechEnded: (reason) => trace.speechEnded(reason),
+    remember,
+    finishOutputAudio,
+    endTurn,
+  });
   const resetProviderContinuity = () => {
     modelMediaGeneration += 1;
     consultController.abortForClose();
     trace.speechEnded("provider continuity reset");
     pump?.clearOutputAudio();
-    resetResponsePlayback();
+    playback.reset();
     finishOutputAudio("continuity-reset");
     endTurn("continuity-reset");
   };
@@ -363,9 +270,9 @@ export async function startFaceTimeTalkDriver(params: {
       }
       trace.inputAudio(audio);
       params.avatar?.hear(audio);
-      callMediaTimestampMs += audio.byteLength / 2 / 24;
+      const mediaTimestampMs = playback.advanceMedia(audio.byteLength / 2 / 24);
       if (!talk.outputAudioActive) {
-        bridge?.setMediaTimestamp(Math.floor(callMediaTimestampMs));
+        bridge?.setMediaTimestamp(Math.floor(mediaTimestampMs));
       }
       const now = Date.now();
       if (now - lastInputAudioStatusAt >= INPUT_AUDIO_STATUS_INTERVAL_MS) {
@@ -399,11 +306,11 @@ export async function startFaceTimeTalkDriver(params: {
       }
       return safeToClose;
     },
-    onPlaybackDrained: finishDrainedResponse,
+    onPlaybackDrained: playback.finishDrained,
     onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
     onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
-  trace.start({ heardMs: playedCurrentResponseMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
+  trace.start({ heardMs: playback.playedMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
   const providerConnect = (async () => {
     let removeAbortListener: (() => void) | undefined;
     const interrupted = new Promise<never>((_resolve, reject) => {
@@ -481,9 +388,7 @@ export async function startFaceTimeTalkDriver(params: {
               return;
             }
             const turnId = ensureTurn();
-            if (!response) {
-              startResponse();
-            }
+            playback.startIfIdle();
             trace.outputAudio(audio);
             talk.startOutputAudio({ turnId, payload: { callUUID: params.callUUID } });
             remember({
@@ -500,7 +405,7 @@ export async function startFaceTimeTalkDriver(params: {
             }
             trace.speechEnded("model audio cleared");
             pump?.clearOutputAudio();
-            resetResponsePlayback();
+            playback.reset();
             finishOutputAudio("clear");
           },
         },
@@ -556,21 +461,11 @@ export async function startFaceTimeTalkDriver(params: {
             });
           }
           if (event.type === "response.created") {
-            startResponse(event.responseId);
+            playback.start(event.responseId);
           } else if (event.type === "session.continuity.reset") {
             resetProviderContinuity();
           } else if (event.type === "response.done") {
-            if (!event.responseId && suppressNextUnkeyedLegacyTerminal) {
-              suppressNextUnkeyedLegacyTerminal = false;
-            } else {
-              finishResponseOutcome(
-                {
-                  status: "completed",
-                  ...(event.responseId ? { responseId: event.responseId } : {}),
-                },
-                false,
-              );
-            }
+            playback.finishUntyped(event.responseId);
           } else if (event.type === "error") {
             remember({
               type: "session.error",
@@ -580,7 +475,7 @@ export async function startFaceTimeTalkDriver(params: {
           }
         },
         onResponseDone(outcome) {
-          finishResponseOutcome(outcome, true);
+          playback.finish(outcome, true);
         },
         onToolCall: (event) =>
           vision && event.name === FACETIME_LOOK_TOOL_NAME && !stopped && !mediaSuspended
