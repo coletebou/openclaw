@@ -47,6 +47,78 @@
           }
         }
       },
+      "voice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": { "type": "string", "enum": ["realtime", "chained"], "default": "realtime" },
+          "bargeIn": { "type": "boolean", "default": true },
+          "greeting": { "type": "string", "maxLength": 400 },
+          "stt": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": { "type": "string", "default": "local" },
+              "audioFormat": {
+                "type": "string",
+                "enum": ["mulaw-8k", "pcm16-24k"],
+                "default": "mulaw-8k"
+              },
+              "providers": {
+                "type": "object",
+                "additionalProperties": { "type": "object", "additionalProperties": true }
+              },
+              "local": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "backend": {
+                    "type": "string",
+                    "enum": ["media", "http", "command"],
+                    "default": "media"
+                  },
+                  "baseUrl": { "type": "string" },
+                  "model": { "type": "string" },
+                  "apiKey": {},
+                  "language": { "type": "string" },
+                  "command": { "type": "array", "items": { "type": "string" } },
+                  "timeoutMs": {
+                    "type": "number",
+                    "minimum": 1000,
+                    "maximum": 120000,
+                    "default": 30000
+                  }
+                }
+              },
+              "silenceMs": { "type": "number", "minimum": 200, "maximum": 5000, "default": 900 },
+              "minSpeechMs": { "type": "number", "minimum": 40, "maximum": 2000, "default": 250 },
+              "maxUtteranceMs": {
+                "type": "number",
+                "minimum": 2000,
+                "maximum": 300000,
+                "default": 60000
+              },
+              "speechThresholdDbfs": {
+                "type": "number",
+                "minimum": -70,
+                "maximum": -10,
+                "default": -30
+              }
+            }
+          },
+          "agent": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionKey": { "type": "string" },
+              "history": { "type": "string", "enum": ["call", "none"], "default": "call" },
+              "instructions": { "type": "string", "maxLength": 4000 },
+              "timeoutMs": { "type": "number", "minimum": 1000, "maximum": 3600000 }
+            }
+          },
+          "tts": { "type": "object", "additionalProperties": true }
+        }
+      },
       "vision": {
         "type": "object",
         "additionalProperties": false,
@@ -92,6 +164,21 @@
       "help": "Serves a looping avatar that lights up with the agent's voice at /facetime/avatar on this Gateway, for a local OBS browser source. Loopback only.",
       "advanced": true
     },
+    "voice.mode": {
+      "label": "Voice Mode",
+      "help": "realtime: one realtime voice model hears and speaks, and consults the agent. chained: speech to text, then a turn of the agent's own session, then text to speech. Slower, and the agent itself answers.",
+      "advanced": true
+    },
+    "voice.stt.provider": {
+      "label": "Chained Speech to Text",
+      "help": "\"local\" (this Mac finds the end of each turn and transcribes it as voice.stt.local says), or a realtime transcription provider such as openai, deepgram, elevenlabs, xai or mistral.",
+      "advanced": true
+    },
+    "voice.agent.history": {
+      "label": "Chained Agent History",
+      "help": "call: the call's turns are the agent's context. none: each turn is sent alone, for an agent whose model is itself a remembering session.",
+      "advanced": true
+    },
     "callRecords.enabled": {
       "label": "Keep Call Records",
       "help": "Saves each call's timeline, what the caller and the agent said, and the frames the agent looked at, in a folder on this Mac. The newest 50 calls are kept.",
@@ -105,7 +192,11 @@
   },
   "configContracts": {
     "secretInputs": {
-      "paths": [{ "path": "realtime.providers.*.apiKey", "expected": "string" }]
+      "paths": [
+        { "path": "realtime.providers.*.apiKey", "expected": "string" },
+        { "path": "voice.stt.providers.*.apiKey", "expected": "string" },
+        { "path": "voice.stt.local.apiKey", "expected": "string" }
+      ]
     }
   }
 }

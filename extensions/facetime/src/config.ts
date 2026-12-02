@@ -37,6 +37,138 @@ function resolveRealtimeVoiceAgentConsultToolPolicy(
   return normalized;
 }
 
+export const FACETIME_VOICE_MODES = ["realtime", "chained"] as const;
+export type FaceTimeVoiceMode = (typeof FACETIME_VOICE_MODES)[number];
+/** The built-in speech-to-text stage: this Mac hears the turn end, then transcribes the utterance. */
+export const FACETIME_LOCAL_STT_PROVIDER = "local";
+const LOCAL_STT_BACKENDS = ["media", "http", "command"] as const;
+const STT_AUDIO_FORMATS = ["mulaw-8k", "pcm16-24k"] as const;
+const AGENT_HISTORY_MODES = ["call", "none"] as const;
+const DEFAULT_CHAINED_GREETING = "Hey, I'm here.";
+
+function resolveChoice<const T extends readonly string[]>(
+  value: unknown,
+  choices: T,
+  fallback: T[number],
+  path: string,
+): T[number] {
+  if (value === undefined) {
+    return fallback;
+  }
+  const normalized = normalizeOptionalString(value)?.toLowerCase();
+  if (!normalized || !choices.includes(normalized)) {
+    throw new Error(`${path} must be one of ${choices.join(", ")}`);
+  }
+  return normalized;
+}
+
+function resolveMs(value: unknown, fallback: number, min: number, max: number, path: string) {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${path} must be a number from ${min} to ${max}`);
+  }
+  return Math.round(value);
+}
+
+function resolveLevel(value: unknown, fallback: number) {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < -70 || value > -10) {
+    throw new Error("voice.stt.speechThresholdDbfs must be a number from -70 to -10");
+  }
+  return value;
+}
+
+/**
+ * The chained voice mode: speech to text, then a turn of the agent's own session, then text
+ * to speech. Each stage is chosen here; nothing in it applies while `mode` is "realtime".
+ */
+function resolveVoice(value: unknown) {
+  const raw = asRecord(value);
+  const stt = asRecord(raw.stt);
+  const local = asRecord(stt.local);
+  const agent = asRecord(raw.agent);
+  if (typeof agent.instructions === "string" && agent.instructions.length > 4000) {
+    throw new Error("voice.agent.instructions must not exceed 4000 characters");
+  }
+  const command = normalizeTrimmedStringList(local.command);
+  const backend = resolveChoice(
+    local.backend,
+    LOCAL_STT_BACKENDS,
+    "media",
+    "voice.stt.local.backend",
+  );
+  if (backend === "http" && !normalizeOptionalString(local.baseUrl)) {
+    throw new Error('voice.stt.local.baseUrl is required when voice.stt.local.backend is "http"');
+  }
+  if (backend === "command" && !command.some((part) => part.includes("{input}"))) {
+    throw new Error(
+      'voice.stt.local.command must be a command line that contains {input} when voice.stt.local.backend is "command"',
+    );
+  }
+  return {
+    mode: resolveChoice(raw.mode, FACETIME_VOICE_MODES, "realtime", "voice.mode"),
+    /** Caller speech stops the reply that is playing. */
+    bargeIn: asBoolean(raw.bargeIn) ?? true,
+    /** Spoken once when the call connects. An empty string means no greeting. */
+    greeting: typeof raw.greeting === "string" ? raw.greeting.trim() : DEFAULT_CHAINED_GREETING,
+    stt: {
+      /** "local", or the id of a registered realtime transcription provider. */
+      provider: normalizeOptionalString(stt.provider) ?? FACETIME_LOCAL_STT_PROVIDER,
+      /** What a registered provider is sent. Every bundled one accepts mu-law at 8 kHz. */
+      audioFormat: resolveChoice(
+        stt.audioFormat,
+        STT_AUDIO_FORMATS,
+        "mulaw-8k",
+        "voice.stt.audioFormat",
+      ),
+      providers: resolveProviders(stt.providers),
+      local: {
+        backend,
+        baseUrl: normalizeOptionalString(local.baseUrl),
+        model: normalizeOptionalString(local.model),
+        apiKey: local.apiKey,
+        language: normalizeOptionalString(local.language),
+        command,
+        timeoutMs: resolveMs(local.timeoutMs, 30_000, 1_000, 120_000, "voice.stt.local.timeoutMs"),
+      },
+      /** Silence after speech that ends the caller's turn, for the local stage. */
+      silenceMs: resolveMs(stt.silenceMs, 900, 200, 5_000, "voice.stt.silenceMs"),
+      /** Shorter sounds are not speech: a click, a cough, a door. */
+      minSpeechMs: resolveMs(stt.minSpeechMs, 250, 40, 2_000, "voice.stt.minSpeechMs"),
+      /** The quietest level that can be speech. The endpointer raises it over a noisy room. */
+      speechThresholdDbfs: resolveLevel(stt.speechThresholdDbfs, -30),
+      /** A turn longer than this is cut and sent as it stands. */
+      maxUtteranceMs: resolveMs(
+        stt.maxUtteranceMs,
+        60_000,
+        2_000,
+        300_000,
+        "voice.stt.maxUtteranceMs",
+      ),
+    },
+    agent: {
+      /** The session that answers. Unset, it is the call's own session of realtime.sessionKey's agent. */
+      sessionKey: normalizeOptionalString(agent.sessionKey),
+      /**
+       * "call" keeps this call's turns as the agent's context. "none" sends each turn alone,
+       * for an agent whose model is itself a session that remembers (a bridge to another Gateway).
+       */
+      history: resolveChoice(agent.history, AGENT_HISTORY_MODES, "call", "voice.agent.history"),
+      instructions: normalizeOptionalString(agent.instructions),
+      timeoutMs:
+        agent.timeoutMs === undefined
+          ? undefined
+          : resolveMs(agent.timeoutMs, 0, 1_000, 3_600_000, "voice.agent.timeoutMs"),
+    },
+    /** Laid over the host's `tts` settings for this call: provider, voice, model. */
+    tts: asRecord(raw.tts),
+  };
+}
+
 function resolveProviders(value: unknown): Record<string, Record<string, unknown>> {
   const raw = asRecord(value);
   const providers: Record<string, Record<string, unknown>> = {};
@@ -67,6 +199,7 @@ export function resolveFaceTimeConfig(input: unknown) {
       instructions: normalizeOptionalString(realtime.instructions) ?? DEFAULT_INSTRUCTIONS,
       providers: resolveProviders(realtime.providers),
     },
+    voice: resolveVoice(raw.voice),
     // Both features change what leaves and enters the call, so they stay opt-in.
     vision: { enabled: asBoolean(asRecord(raw.vision).enabled) ?? false },
     avatar: { enabled: asBoolean(asRecord(raw.avatar).enabled) ?? false },
