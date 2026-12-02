@@ -5,6 +5,11 @@ import type {
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { startFaceTimeAudioPump } from "./audio-pump.js";
 
+// A response the model has finished generating keeps playing when the next one starts, if
+// this little of it is left: the filler said before a tool call ("let me check that") ends
+// on its last word instead of being cut mid-sentence by the answer that follows it.
+const FINISHED_RESPONSE_PLAY_OUT_MAX_MS = 8_000;
+
 /**
  * Follows the model response the caller is hearing on the call's media clock: when it began,
  * how much of it has played, and how it ended. It belongs to the call, not to a provider
@@ -73,16 +78,33 @@ export function createFaceTimeResponsePlayback(params: {
       response.id = responseId;
       return;
     }
+    const pump = params.getPump();
     if (response) {
-      params.speechEnded("response superseded");
-      params.getPump()?.clearOutputAudio();
-      params.finishOutputAudio("response-superseded");
-      params.endTurn("response-superseded");
+      const remainingMs = (pump?.queuedAudioFrames() ?? 0) / 24;
+      if (
+        response.outcome?.status === "completed" &&
+        remainingMs <= FINISHED_RESPONSE_PLAY_OUT_MAX_MS
+      ) {
+        // The new response's audio queues behind what is left of this one.
+        mediaTimestampMs = Math.max(
+          mediaTimestampMs,
+          response.startTimestampMs + playedMs() + remainingMs,
+        );
+        rememberSettledResponse(response.id);
+        params.finishOutputAudio("response-followed");
+        params.endTurn("completed");
+      } else {
+        params.speechEnded("response superseded");
+        pump?.clearOutputAudio();
+        params.finishOutputAudio("response-superseded");
+        params.endTurn("response-superseded");
+      }
     }
     response = {
       id: responseId,
       startTimestampMs: mediaTimestampMs,
-      playbackStartFrame: params.getPump()?.playedAudioFrames() ?? 0,
+      // After anything still queued, including the silence that flushes SoX.
+      playbackStartFrame: (pump?.playedAudioFrames() ?? 0) + (pump?.queuedAudioFrames() ?? 0),
     };
     params.getBridge()?.setMediaTimestamp(Math.floor(mediaTimestampMs));
   };
