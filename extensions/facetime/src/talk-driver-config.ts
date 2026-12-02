@@ -195,7 +195,6 @@ export async function resolveFaceTimeRealtimeProvider(params: {
   /** A voice the caller chose during the call; it replaces the configured one. */
   voice?: string;
 }) {
-  const voice = params.voice ?? params.config.realtime.voice;
   const configuredProviderId = params.config.realtime.provider;
   const sourceProviders = params.config.realtime.providers;
   const selectedProviderIds = configuredProviderId
@@ -233,7 +232,12 @@ export async function resolveFaceTimeRealtimeProvider(params: {
   return resolveConfiguredRealtimeVoiceProviderAsync({
     configuredProviderId,
     providerConfigs: providers,
-    providerConfigOverrides: voice ? { voice } : undefined,
+    // Providers read speakerVoice before voice, so a voice chosen during the call sets both.
+    providerConfigOverrides: params.voice
+      ? { voice: params.voice, speakerVoice: params.voice }
+      : params.config.realtime.voice
+        ? { voice: params.config.realtime.voice }
+        : undefined,
     cfg: params.fullConfig,
     agentId: params.agentId,
     defaultModel: params.config.realtime.model,

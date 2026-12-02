@@ -14,17 +14,29 @@ import { REALTIME_READY_TIMEOUT_MS } from "./talk-driver-config.js";
 /** How a provider session that is not yet the call's reports that it can take over, or cannot. */
 export type FaceTimeSessionOpening = { ready: () => void; failed: (error: Error) => void };
 
-/** The voices this call's provider and model offer, and the one the call starts in. */
+/**
+ * The voices this call's provider and model offer, and the one a session of it speaks in. The
+ * voice is undefined while the provider's own default is in use: providers do not report which
+ * voice that is, so the first change away from it cannot be recognized as a change to itself.
+ */
 export function readFaceTimeVoiceCatalog(resolved: ResolvedRealtimeVoiceProvider) {
   const model = normalizeOptionalString(resolved.providerConfig.model);
+  const voices = [
+    ...(resolved.capabilities?.voices ??
+      (model ? resolved.capabilities?.voicesByModel?.[model] : undefined) ??
+      resolved.provider.voices ??
+      []),
+  ];
+  // Providers read a configured speakerVoice before voice.
+  const configured =
+    normalizeOptionalString(resolved.providerConfig.speakerVoice) ??
+    normalizeOptionalString(resolved.providerConfig.voice);
   return {
-    voice: normalizeOptionalString(resolved.providerConfig.voice),
-    voices: [
-      ...(resolved.capabilities?.voices ??
-        (model ? resolved.capabilities?.voicesByModel?.[model] : undefined) ??
-        resolved.provider.voices ??
-        []),
-    ],
+    // In the catalog's spelling, so asking for the voice in use is recognized as no change.
+    voice:
+      voices.find((candidate) => candidate.toLowerCase() === configured?.toLowerCase()) ??
+      configured,
+    voices,
   };
 }
 
@@ -49,8 +61,13 @@ export function createFaceTimeVoice(params: {
   ensureTurn: () => string;
   remember: (input: TalkEventInput) => void;
   trace: (detail: string) => void;
-  /** Creates a provider session that speaks in `voice`. It stays silent until adopted. */
-  open: (voice: string, opening: FaceTimeSessionOpening) => Promise<RealtimeVoiceBridgeSession>;
+  /** Resolves the call's provider as it would be configured to speak in `voice`. */
+  resolve: (voice: string) => Promise<ResolvedRealtimeVoiceProvider>;
+  /** Creates a session of that provider. It stays silent until adopted. */
+  open: (
+    provider: ResolvedRealtimeVoiceProvider,
+    opening: FaceTimeSessionOpening,
+  ) => RealtimeVoiceBridgeSession;
   /** Makes an opened session the call's and returns the session it replaces. */
   adopt: (session: RealtimeVoiceBridgeSession) => RealtimeVoiceBridgeSession | undefined;
   /** Rejects when the call's media stops, so a change never outlives its call. */
@@ -60,9 +77,13 @@ export function createFaceTimeVoice(params: {
   let changing = false;
 
   const changeTo = async (voice: string) => {
+    const provider = await params.resolve(voice);
+    if (readFaceTimeVoiceCatalog(provider).voice !== voice) {
+      throw new Error("the provider did not select that voice");
+    }
     const ready = createDeferred<void>();
     void ready.promise.catch(() => {});
-    const candidate = await params.open(voice, {
+    const candidate = params.open(provider, {
       ready: () => ready.resolve(),
       failed: (error) => ready.reject(error),
     });
@@ -80,7 +101,9 @@ export function createFaceTimeVoice(params: {
       await closeQuietly(candidate);
       throw error;
     }
-    await closeQuietly(params.adopt(candidate));
+    // Not awaited: the new session already hears the caller, and its confirmation must not wait
+    // behind the old connection closing.
+    void closeQuietly(params.adopt(candidate));
   };
 
   return {

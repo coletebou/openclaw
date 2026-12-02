@@ -571,17 +571,14 @@ export async function startFaceTimeTalkDriver(params: {
           remember,
           trace: trace.event,
           callEnded: mediaSuspendedPromise,
-          open: async (name, opening) =>
-            openSession(
-              await resolveFaceTimeRealtimeProvider({
-                config: params.config,
-                fullConfig: params.fullConfig,
-                agentId: consultAgentId,
-                voice: name,
-              }),
-              opening,
-              transcript,
-            ),
+          resolve: (name) =>
+            resolveFaceTimeRealtimeProvider({
+              config: params.config,
+              fullConfig: params.fullConfig,
+              agentId: consultAgentId,
+              voice: name,
+            }),
+          open: (provider, opening) => openSession(provider, opening, transcript),
           adopt(session) {
             const retired = bridge;
             // What the retiring session was saying or waiting for ends with it.
