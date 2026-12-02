@@ -84,6 +84,8 @@ describe("FaceTime chained speaker", () => {
     reply.say("Second.");
     const ended = reply.end();
     await vi.waitFor(() => expect(written).toHaveLength(1));
+    // The pump still holds what was written.
+    output.queuedMs.mockReturnValue(100);
     expect(speak.audible()).toBe(true);
 
     speak.interrupt();
@@ -116,6 +118,40 @@ describe("FaceTime chained speaker", () => {
 
     await expect(ended).resolves.toBe("played");
     expect(output.clear).not.toHaveBeenCalled();
+  });
+
+  it("leaves a reply alone that has spoken and is waiting for the agent to write more", async () => {
+    // "Let me check." has played out and a tool is running. The caller says "ok".
+    const { speak, output, written } = speaker({ synthesize: async () => pcm(100) });
+    const reply = speak.begin();
+    reply.say("Let me check.");
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+
+    expect(speak.audible()).toBe(false);
+    speak.interrupt();
+    reply.say("It is at four.");
+    const ended = reply.end();
+    await vi.waitFor(() => expect(output.finish).toHaveBeenCalledOnce());
+    speak.drained();
+
+    await expect(ended).resolves.toBe("played");
+    expect(output.clear).not.toHaveBeenCalled();
+    expect(written).toHaveLength(2);
+  });
+
+  it("holds the next piece, with nothing playing, while the caller is mid-sentence", async () => {
+    const { speak, output, written } = speaker({ synthesize: async () => pcm(100) });
+    const reply = speak.begin();
+    reply.say("Let me check.");
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+
+    output.callerSpeaking.mockReturnValue(true);
+    reply.say("It is at four.");
+    await wait();
+    expect(written).toHaveLength(1);
+
+    output.callerSpeaking.mockReturnValue(false);
+    await vi.waitFor(() => expect(written).toHaveLength(2));
   });
 
   it("waits for the caller to finish a sentence before starting a reply", async () => {

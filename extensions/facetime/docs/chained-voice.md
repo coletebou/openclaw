@@ -55,10 +55,20 @@ sherpa-onnx server for Whisper, Parakeet or Moonshine): there is no model load p
 same backend reaches a hosted API by its base URL and key. `command` loads the model on every
 turn, which costs a second or more with anything but a small model.
 
+When the `http` or `command` backend fails on a turn, that turn is transcribed by `media`, so
+a model server that is down does not leave the call deaf. A turn that cannot be transcribed at
+all is answered with "Sorry, I didn't catch that."
+
 The end of a turn is `voice.stt.silenceMs` (900) of quiet after speech. Speech is audio above
-`voice.stt.speechThresholdDbfs` (-30), or above a margin over the room when the room is louder
+`voice.stt.speechThresholdDbfs` (-34), or above a margin over the room when the room is louder
 than that. A sound with less than `voice.stt.minSpeechMs` (250) of speech in it is not a turn,
-and a turn is cut at `voice.stt.maxUtteranceMs` (60000).
+and a turn is cut at `voice.stt.maxUtteranceMs` (30000). These apply to the local stage; a
+provider finds the turns its own way.
+
+People pause mid thought for longer than the silence that ends a turn. After a turn ends the
+call waits `voice.stt.resumeMs` (600) before answering; if the caller carries on, what follows
+joins the same message. This wait applies to both stages. Raise it if half sentences get
+answered, lower it for faster replies.
 
 **A realtime transcription provider** (`openai`, `deepgram`, `elevenlabs`, `xai`, `mistral`, or
 any other registered one). The provider hears the caller's audio as a stream and finds the
@@ -80,7 +90,8 @@ is spoken; `voice.agent.instructions` adds to it.
   `none` sends each turn alone and stores nothing on this Gateway. Use `none` for an agent
   whose model is itself a session that remembers, such as a bridge to an agent on another
   Gateway: a stored history would be sent to it again with every turn.
-- `voice.agent.timeoutMs`: the longest one turn may take.
+- `voice.agent.timeoutMs`: the longest one turn may take (five minutes unless set). A turn
+  that fails or runs out of time is answered with "Sorry, I couldn't get an answer just now."
 
 Turns are answered in order. What the caller says while a turn is being answered is sent
 together as the next turn. The agent ends the call by ending a reply with
@@ -99,8 +110,9 @@ to the agent.
 ## Interruption
 
 With `voice.bargeIn` (on by default), caller speech stops the reply that is playing. A reply
-that has not started waits for the caller to finish the sentence. The agent's turn is never
-cancelled by speech: what the caller said becomes the next turn.
+that is not playing (it has not started, or it has said "let me check" and the agent is still
+working) is left alone, and its next sentence waits for the caller to finish theirs. The
+agent's turn is never cancelled by speech: what the caller said becomes the next turn.
 
 ## What the logs show
 

@@ -38,6 +38,15 @@ const STAGES_READY_TIMEOUT_MS = 15_000;
 const GREETING_MEDIA_SETTLE_MS = 100;
 // Said when the agent's turn fails, so a broken turn is not silence.
 const AGENT_FAILED_REPLY = "Sorry, I couldn't get an answer just now.";
+// Said when a turn could not be transcribed, so the caller knows to say it again.
+const NOT_HEARD_REPLY = "Sorry, I didn't catch that.";
+// A sound that began after a turn may be the caller carrying on. It gets this long to prove it.
+const RESUME_PROOF_MS = 3_000;
+// However long the caller carries on, what has been heard is answered after this.
+const MAX_RESUME_HOLD_MS = 20_000;
+const SETTLE_POLL_MS = 40;
+const STREAM_RECONNECT_CHECK_MS = 2_000;
+const MAX_STREAM_RECONNECTS = 5;
 
 /**
  * The chained voice mode of a FaceTime call: speech to text, then a turn of the agent's own
@@ -135,6 +144,9 @@ export async function startFaceTimeChainedDriver(params: {
   // When the caller's current turn stopped, for a provider that reports no such moment.
   let lastSpeechEndedAt = 0;
   let transcriptions: Promise<void> = Promise.resolve();
+  let transcribing = 0;
+  let streamReconnects = 0;
+  let streamReconnectTimer: NodeJS.Timeout | undefined;
 
   const reportFailure = (error: Error): Promise<boolean> => {
     failurePromise ??= Promise.resolve(params.onFailure?.(error)).then(
@@ -152,6 +164,7 @@ export async function startFaceTimeChainedDriver(params: {
     stagesReady = false;
     trace.stop(`call media stopped: ${reason}`);
     clearTimeout(greetingTimer);
+    clearTimeout(streamReconnectTimer);
     mediaSuspensionError ??= new Error(`FaceTime model media suspended: ${reason}`);
     mediaSuspendedDeferred.reject(mediaSuspensionError);
     turnAbort.abort(new Error(`FaceTime call media stopped: ${reason}`));
@@ -310,6 +323,32 @@ export async function startFaceTimeChainedDriver(params: {
     }
   };
 
+  /**
+   * Waits out the moment after a turn in which the caller may carry on. People pause mid
+   * thought for longer than the silence that ends a turn, and half a thought sent alone gets
+   * an answer to half a question. Whatever arrives meanwhile joins the same message.
+   */
+  const callerSettled = async () => {
+    for (;;) {
+      const last = waiting.at(-1);
+      if (!live() || !last) {
+        return;
+      }
+      const now = Date.now();
+      const readyAt = last.endedAt + voice.stt.silenceMs + voice.stt.resumeMs;
+      if (transcribing > 0 || endpointer.speaking) {
+        if (now >= readyAt + MAX_RESUME_HOLD_MS) {
+          return;
+        }
+      } else if (now >= readyAt && !(endpointer.hearing && now < readyAt + RESUME_PROOF_MS)) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, SETTLE_POLL_MS).unref();
+      });
+    }
+  };
+
   const drainWaiting = async () => {
     if (answering) {
       return;
@@ -317,6 +356,10 @@ export async function startFaceTimeChainedDriver(params: {
     answering = true;
     try {
       while (live() && waiting.length > 0) {
+        await callerSettled();
+        if (!live()) {
+          return;
+        }
         // Everything said while the last turn was answered is one message to the agent.
         const batch = waiting.splice(0);
         const last = batch.at(-1);
@@ -365,14 +408,25 @@ export async function startFaceTimeChainedDriver(params: {
     }
   };
 
+  /** A short line from the call itself, when no reply is being spoken or made. */
+  const sayNotice = (text: string) => {
+    if (live() && activated && !answering && waiting.length === 0) {
+      const notice = speakReply();
+      notice.say(text);
+      void notice.end();
+    }
+  };
+
   const transcribeLocally = (utterance: FaceTimeUtterance, endedAt: number) => {
     const active = transcriber;
     if (!active) {
       return;
     }
+    transcribing += 1;
     // In order, so two quick turns reach the agent the way they were said.
     transcriptions = transcriptions.then(async () => {
       if (!live()) {
+        transcribing -= 1;
         return;
       }
       const startedAt = Date.now();
@@ -382,14 +436,70 @@ export async function startFaceTimeChainedDriver(params: {
         trace.event(
           `speech to text: ${Math.round(utterance.pcm.byteLength / 48)}ms of audio in ${sttMs}ms, ${text.length} chars`,
         );
+        transcribing -= 1;
         heardTurn(text, endedAt, sttMs);
       } catch (error) {
+        transcribing -= 1;
         if (live()) {
           params.logger.warn(`[facetime] speech to text failed: ${formatErrorMessage(error)}`);
           trace.event(`speech to text failed after ${Date.now() - startedAt}ms`);
+          sayNotice(NOT_HEARD_REPLY);
         }
       }
     });
+  };
+
+  const openStream = async () =>
+    await openFaceTimeTranscriptionStream({
+      config: params.config,
+      fullConfig: params.fullConfig,
+      onSpeechStart: () => callerStartedSpeaking("provider"),
+      onTranscript(text) {
+        // A provider reports the transcript, not when the caller stopped. The endpointer
+        // heard that moment unless the provider was quicker than its silence window.
+        const now = Date.now();
+        const endedAt = endpointer.hearing || !lastSpeechEndedAt ? now : lastSpeechEndedAt;
+        heardTurn(text, endedAt, Math.max(0, now - endedAt));
+      },
+      onError(error) {
+        if (!live()) {
+          return;
+        }
+        params.logger.warn(`[facetime] transcription stream error: ${formatErrorMessage(error)}`);
+        trace.event("transcription stream error");
+        // Providers reconnect by themselves. Step in only when this one has stayed down.
+        clearTimeout(streamReconnectTimer);
+        streamReconnectTimer = setTimeout(() => void reconnectStream(), STREAM_RECONNECT_CHECK_MS);
+        streamReconnectTimer.unref();
+      },
+    });
+  const reconnectStream = async () => {
+    if (!live() || !stream || stream.isConnected()) {
+      return;
+    }
+    if (streamReconnects >= MAX_STREAM_RECONNECTS) {
+      sayNotice(NOT_HEARD_REPLY);
+      return;
+    }
+    streamReconnects += 1;
+    trace.event(`transcription stream reconnect ${streamReconnects} of ${MAX_STREAM_RECONNECTS}`);
+    try {
+      const reopened = await openStream();
+      if (!live()) {
+        reopened.close();
+        return;
+      }
+      const retired = stream;
+      stream = reopened;
+      retired.close();
+      await reopened.connect();
+    } catch (error) {
+      params.logger.warn(
+        `[facetime] transcription stream did not reconnect: ${formatErrorMessage(error)}`,
+      );
+      streamReconnectTimer = setTimeout(() => void reconnectStream(), STREAM_RECONNECT_CHECK_MS);
+      streamReconnectTimer.unref();
+    }
   };
 
   const endpointer = createFaceTimeEndpointer({
@@ -517,29 +627,16 @@ export async function startFaceTimeChainedDriver(params: {
               fullConfig: params.fullConfig,
               runtime: params.runtime,
               agentId: agent.agentId,
+              onFallback(error) {
+                params.logger.warn(
+                  `[facetime] speech to text backend failed, using the host's transcription: ${formatErrorMessage(error)}`,
+                );
+                trace.event("speech to text fell back to the host's transcription");
+              },
             });
             return;
           }
-          const opened = await openFaceTimeTranscriptionStream({
-            config: params.config,
-            fullConfig: params.fullConfig,
-            onSpeechStart: () => callerStartedSpeaking("provider"),
-            onTranscript(text) {
-              // A provider reports the transcript, not when the caller stopped. The endpointer
-              // heard that moment unless the provider was quicker than its silence window.
-              const now = Date.now();
-              const endedAt = endpointer.hearing || !lastSpeechEndedAt ? now : lastSpeechEndedAt;
-              heardTurn(text, endedAt, Math.max(0, now - endedAt));
-            },
-            onError(error) {
-              if (live()) {
-                params.logger.warn(
-                  `[facetime] transcription stream error: ${formatErrorMessage(error)}`,
-                );
-                trace.event("transcription stream error");
-              }
-            },
-          });
+          const opened = await openStream();
           if (!live()) {
             opened.close();
             throw new Error("FaceTime talk startup aborted");

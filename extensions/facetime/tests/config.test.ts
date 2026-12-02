@@ -55,8 +55,9 @@ describe("facetime config", () => {
       providers: {},
       silenceMs: 900,
       minSpeechMs: 250,
-      maxUtteranceMs: 60_000,
-      speechThresholdDbfs: -30,
+      maxUtteranceMs: 30_000,
+      resumeMs: 600,
+      speechThresholdDbfs: -34,
     });
     expect(voice.stt.local).toMatchObject({ backend: "media", command: [], timeoutMs: 30_000 });
     expect(voice.agent).toEqual({
