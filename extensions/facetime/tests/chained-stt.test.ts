@@ -79,17 +79,65 @@ describe("FaceTime chained local transcriber", () => {
     expect(existsSync(seen?.argv[3] ?? "")).toBe(false);
   });
 
-  it("fails with the command's own words when it exits non-zero", async () => {
+  it("transcribes the turn with the host when the configured backend fails", async () => {
+    // A model server that is down, or a command that breaks, must not leave the call deaf.
+    const onFallback = vi.fn();
+    const transcribeAudioFile = vi.fn(async () => ({ text: "From the host." }));
+    const local = await createFaceTimeTranscriber({
+      config: config({ local: { backend: "command", command: ["stt", "{input}"] } }),
+      fullConfig: {} as never,
+      runtime: {
+        system: {
+          runCommandWithTimeout: vi.fn(async () => ({ code: 3, stdout: "", stderr: "no model" })),
+        },
+        mediaUnderstanding: { transcribeAudioFile },
+      } as never,
+      agentId: "main",
+      onFallback,
+    });
+
+    await expect(local.transcribe(pcm(500))).resolves.toBe("From the host.");
+
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(onFallback.mock.calls[0]?.[0].message).toContain("exited 3: no model");
+  });
+
+  it("fails the turn when the host cannot transcribe it either", async () => {
     const local = await transcriber(
       { local: { backend: "command", command: ["stt", "{input}"] } },
       {
         system: {
           runCommandWithTimeout: vi.fn(async () => ({ code: 3, stdout: "", stderr: "no model" })),
         },
+        mediaUnderstanding: {
+          transcribeAudioFile: vi.fn(async () => {
+            throw new Error("no audio model is configured");
+          }),
+        },
       },
     );
 
-    await expect(local.transcribe(pcm(500))).rejects.toThrow("exited 3: no model");
+    await expect(local.transcribe(pcm(500))).rejects.toThrow("no audio model is configured");
+  });
+
+  it("does not fall back for a turn the call no longer wants", async () => {
+    const ended = new AbortController();
+    const transcribeAudioFile = vi.fn();
+    const local = await transcriber(
+      { local: { backend: "command", command: ["stt", "{input}"] } },
+      {
+        system: {
+          runCommandWithTimeout: vi.fn(async () => {
+            ended.abort();
+            throw new Error("killed");
+          }),
+        },
+        mediaUnderstanding: { transcribeAudioFile },
+      },
+    );
+
+    await expect(local.transcribe(pcm(500), ended.signal)).rejects.toThrow("killed");
+    expect(transcribeAudioFile).not.toHaveBeenCalled();
   });
 
   it("posts the turn to an OpenAI-compatible endpoint on this Mac", async () => {

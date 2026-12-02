@@ -8,8 +8,9 @@
 // silence, then an open microphone carrying room noise for seconds around each sentence. On a
 // recorded call that noise sat between -48 and -36 dBFS and speech between -26 and -17, and a
 // fixed -40 dBFS line found no end to a two second question for nine seconds. So the level
-// that counts as speech is the higher of a floor setting (-30 dBFS unless configured, which
-// separated the two on that call) and a margin above the room. The room's level drops to
+// that counts as speech is the higher of a floor setting and a margin above the room. The
+// floor is -34 dBFS unless configured: replayed over that call, -36 and lower ran a turn to
+// the 30 second limit, and -30 lost ten of its quieter turns. The room's level drops to
 // anything quieter at once and rises slowly, so it follows a louder room without following
 // the voice: speech dips to the room between words, a room does not dip.
 
@@ -28,7 +29,12 @@ const ROOM_RISE_PER_HOP = 1.0351; // 15 dB a second
 // However loud the room, a voice at this level is heard as one.
 const MAX_SPEECH_RMS = 0.1; // -20 dBFS
 // Below this the caller's phone has its microphone closed: digital silence, not a quiet room.
-const CLOSED_MIC_RMS = 0.0001; // -80 dBFS
+const CLOSED_MIC_RMS = 0.001; // -60 dBFS
+// Room noise wanders across the speech level for a hop or two at a time, and a transcriber
+// given noise alone invents a sentence. So a turn also needs this much sound well above the
+// speech level, which the vowels of any sentence are and a room is not.
+const CLEAR_VOICE_MARGIN = 2; // 6 dB
+const CLEAR_VOICE_HOPS = 5;
 
 export type FaceTimeUtterance = {
   /** The turn's audio, PCM16 mono at 24 kHz. Empty when the endpointer does not collect. */
@@ -75,22 +81,35 @@ export function createFaceTimeEndpointer(params: {
   // The room's level. Until the line shows otherwise, a room the floor setting clears.
   let room = floorRms / NOISE_MARGIN;
   let turn:
-    | { hops: Buffer[]; total: number; voiced: number; silent: number; announced: boolean }
+    | {
+        hops: Buffer[];
+        total: number;
+        voiced: number;
+        clear: number;
+        silent: number;
+        announced: boolean;
+      }
     | undefined;
-  const isLoud = (rms: number) => {
+  /** 0 for quiet, 1 for a level a voice can have, 2 for one only a voice has. */
+  const loudness = (rms: number) => {
     // A closed microphone says nothing about the room, so the estimate waits for it to open.
     if (rms >= CLOSED_MIC_RMS) {
       room = rms < room ? rms : Math.min(rms, room * ROOM_RISE_PER_HOP);
     }
-    return rms >= Math.min(MAX_SPEECH_RMS, Math.max(floorRms, room * NOISE_MARGIN));
+    const threshold = Math.min(MAX_SPEECH_RMS, Math.max(floorRms, room * NOISE_MARGIN));
+    // In a room so loud that the speech level is at its ceiling, that level is clear enough.
+    const clear = Math.max(threshold, Math.min(threshold * CLEAR_VOICE_MARGIN, MAX_SPEECH_RMS));
+    return rms >= clear ? 2 : rms >= threshold ? 1 : 0;
   };
+  const isSpeech = (heard: { voiced: number; clear: number }) =>
+    heard.voiced >= minSpeechHops && heard.clear >= CLEAR_VOICE_HOPS;
 
   const finish = (reason: FaceTimeUtterance["reason"]) => {
     const ended = turn;
     turn = undefined;
     loudRun = 0;
     preroll = [];
-    if (!ended || ended.voiced < minSpeechHops) {
+    if (!ended || !isSpeech(ended)) {
       return;
     }
     if (!ended.announced) {
@@ -107,9 +126,13 @@ export function createFaceTimeEndpointer(params: {
   };
 
   return {
-    /** True from the first loud hops of a turn until it ends. */
+    /** True from the first loud hops of a turn until it ends. It may still prove to be noise. */
     get hearing() {
       return turn !== undefined;
+    },
+    /** True once the turn in progress has enough voice in it to be the caller speaking. */
+    get speaking() {
+      return turn?.announced === true;
     },
     push(pcm: Buffer) {
       const audio = pending.byteLength > 0 ? Buffer.concat([pending, pcm]) : pcm;
@@ -118,7 +141,8 @@ export function createFaceTimeEndpointer(params: {
       pending = Buffer.from(audio.subarray(complete));
       for (let offset = 0; offset < complete; offset += HOP_BYTES) {
         const hop = audio.subarray(offset, offset + HOP_BYTES);
-        loudRun = isLoud(hopRms(hop)) ? loudRun + 1 : 0;
+        const level = loudness(hopRms(hop));
+        loudRun = level > 0 ? loudRun + 1 : 0;
         if (!turn) {
           if (params.collect) {
             preroll.push(Buffer.from(hop));
@@ -131,6 +155,7 @@ export function createFaceTimeEndpointer(params: {
               hops: preroll,
               total: preroll.length,
               voiced: loudRun,
+              clear: level > 1 ? 1 : 0,
               silent: 0,
               announced: false,
             };
@@ -142,6 +167,7 @@ export function createFaceTimeEndpointer(params: {
           }
           turn.total += 1;
           turn.silent += 1;
+          turn.clear += level > 1 ? 1 : 0;
           if (loudRun >= VOICE_AFTER_HOPS) {
             // The first hop of this run was counted as silence until the second confirmed it.
             turn.voiced += loudRun === VOICE_AFTER_HOPS ? VOICE_AFTER_HOPS : 1;
@@ -151,7 +177,7 @@ export function createFaceTimeEndpointer(params: {
         if (!turn) {
           continue;
         }
-        if (!turn.announced && turn.voiced >= minSpeechHops) {
+        if (!turn.announced && isSpeech(turn)) {
           turn.announced = true;
           params.onSpeechStart();
         }

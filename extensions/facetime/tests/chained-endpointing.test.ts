@@ -66,7 +66,7 @@ describe("FaceTime chained endpointer", () => {
     // Measured on a real call: the room sits between -48 and -36 dBFS for seconds around each
     // sentence, and a fixed -40 dBFS line held a two second question open for nine.
     const { detector, turns } = endpointer();
-    const room = (ms: number) => tone(-36, ms);
+    const room = (ms: number) => tone(-38, ms);
 
     detector.push(Buffer.concat([silence(500), room(3_000), speech(2_000), room(1_000)]));
 
@@ -87,6 +87,35 @@ describe("FaceTime chained endpointer", () => {
 
     detector.push(Buffer.concat([speech(1_000, -14, -27), room(2_000)]));
     expect(turns).toHaveLength(1);
+  });
+
+  it("does not take sound at the speech level for a turn unless a voice rises out of it", () => {
+    // A room that wanders across the threshold in bursts. A transcriber given this invents
+    // a sentence, which would reach the agent as if the caller had said it.
+    const { detector, onSpeechStart, turns } = endpointer();
+    const bursts: Buffer[] = [];
+    for (let at = 0; at < 20; at += 1) {
+      bursts.push(tone(-27, 120), tone(-45, 80));
+    }
+
+    detector.push(Buffer.concat([silence(300), ...bursts, silence(1_500)]));
+
+    expect(onSpeechStart).not.toHaveBeenCalled();
+    expect(turns).toEqual([]);
+  });
+
+  it("says when the caller is speaking, and not before a sound has proved to be a voice", () => {
+    const { detector } = endpointer();
+
+    detector.push(Buffer.concat([silence(200), speech(100)]));
+    expect(detector.hearing).toBe(true);
+    expect(detector.speaking).toBe(false);
+
+    detector.push(speech(400));
+    expect(detector.speaking).toBe(true);
+
+    detector.push(silence(1_000));
+    expect(detector.speaking).toBe(false);
   });
 
   it("cuts a turn that never pauses at the length limit and keeps listening", () => {

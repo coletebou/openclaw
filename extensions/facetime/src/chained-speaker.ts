@@ -49,7 +49,7 @@ export function createFaceTimeSpeaker(params: {
     current?.cancel();
     const segments: Array<Promise<Buffer | undefined>> = [];
     // One object, because the loops below wait on state that other calls change.
-    const state = { ended: false, cancelled: false, wrote: false };
+    const state = { ended: false, cancelled: false, wrote: false, writing: false };
     let wake: (() => void) | undefined;
     let settleDrained: (() => void) | undefined;
     let synthesis: Promise<unknown> = Promise.resolve();
@@ -76,6 +76,14 @@ export function createFaceTimeSpeaker(params: {
         if (!pcm) {
           continue;
         }
+        // With nothing playing, a piece waits for the caller to finish the sentence.
+        if (params.output.queuedMs() <= 0) {
+          const holdUntil = Date.now() + MAX_HOLD_MS;
+          while (!state.cancelled && Date.now() < holdUntil && params.output.callerSpeaking?.()) {
+            await sleep(PACE_MS);
+          }
+        }
+        state.writing = true;
         for (let offset = 0; offset < pcm.byteLength; offset += CHUNK_BYTES) {
           while (!state.cancelled && params.output.queuedMs() > LEAD_MS) {
             await sleep(PACE_MS);
@@ -84,18 +92,12 @@ export function createFaceTimeSpeaker(params: {
             return "cancelled";
           }
           if (!state.wrote) {
-            const holdUntil = Date.now() + MAX_HOLD_MS;
-            while (!state.cancelled && Date.now() < holdUntil && params.output.callerSpeaking?.()) {
-              await sleep(PACE_MS);
-            }
-            if (state.cancelled) {
-              return "cancelled";
-            }
             state.wrote = true;
             hooks?.onFirstAudio?.();
           }
           params.output.write(pcm.subarray(offset, offset + CHUNK_BYTES));
         }
+        state.writing = false;
       }
       if (!state.wrote) {
         return "silent";
@@ -120,7 +122,10 @@ export function createFaceTimeSpeaker(params: {
         settleDrained?.();
       },
       drained: () => settleDrained?.(),
-      audible: () => state.wrote && !state.cancelled,
+      // Only while audio is on its way out. A reply that has spoken and is waiting for the
+      // agent to write more has nothing to interrupt.
+      audible: () =>
+        state.wrote && !state.cancelled && (state.writing || params.output.queuedMs() > 0),
     };
     current = self;
     const outcome = play().finally(() => {

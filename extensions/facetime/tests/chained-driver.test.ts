@@ -27,7 +27,13 @@ const mocks = vi.hoisted(() => ({
   synthesize: vi.fn(),
   createSynthesizer: vi.fn(),
   agentRun: vi.fn(),
-  stream: { label: "deepgram (mulaw-8k)", connect: vi.fn(), sendAudio: vi.fn(), close: vi.fn() },
+  stream: {
+    label: "deepgram (mulaw-8k)",
+    connect: vi.fn(),
+    sendAudio: vi.fn(),
+    isConnected: vi.fn(() => true),
+    close: vi.fn(),
+  },
   streamParams: undefined as
     | undefined
     | { onSpeechStart?: () => void; onTranscript(text: string): void; onError(error: Error): void },
@@ -76,7 +82,13 @@ function startParams(voice: Record<string, unknown> = {}, overrides: Record<stri
   return {
     config: resolveFaceTimeConfig({
       ownerHandles: ["caller@example.com"],
-      voice: { mode: "chained", greeting: "", ...voice },
+      // No wait for the caller to carry on, unless a test is about that wait.
+      voice: {
+        mode: "chained",
+        greeting: "",
+        ...voice,
+        stt: { resumeMs: 0, ...(voice.stt as Record<string, unknown> | undefined) },
+      },
     }),
     fullConfig: {} as never,
     runtime: {} as never,
@@ -160,7 +172,8 @@ describe("FaceTime chained driver", () => {
     callerSays();
     await vi.waitFor(() => expect(mocks.pump.finishOutputAudio).toHaveBeenCalledOnce());
 
-    // Still playing: the pump has not reported the drain.
+    // Still playing: the pump holds audio and has not reported the drain.
+    mocks.pump.queuedAudioFrames.mockReturnValue(6_000);
     mocks.pumpParams?.onInputAudio(speech(600));
 
     expect(mocks.pump.clearOutputAudio).toHaveBeenCalledOnce();
@@ -175,6 +188,7 @@ describe("FaceTime chained driver", () => {
     const driver = await startActive({ bargeIn: false });
     callerSays();
     await vi.waitFor(() => expect(mocks.pump.finishOutputAudio).toHaveBeenCalledOnce());
+    mocks.pump.queuedAudioFrames.mockReturnValue(6_000);
 
     mocks.pumpParams?.onInputAudio(speech(600));
 
@@ -208,6 +222,83 @@ describe("FaceTime chained driver", () => {
     await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledTimes(2));
     expect(mocks.agentRun.mock.calls[1]?.[0].text).toBe("Also this. And that.");
     await driver.close();
+  });
+
+  it("does not drop the rest of an answer when the caller speaks while a tool runs", async () => {
+    // "Let me check." has played out and the agent is still working. The caller says "ok".
+    let finish: (() => void) | undefined;
+    mocks.agentRun.mockImplementationOnce(async (turn: AgentTurn) => {
+      turn.onText("Let me check.");
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      turn.onText("You are free at four.");
+      return { text: "Let me check. You are free at four.", hangup: false, aborted: false };
+    });
+    const driver = await startActive();
+    callerSays();
+    await vi.waitFor(() => expect(mocks.synthesize).toHaveBeenCalledWith("Let me check."));
+    await vi.waitFor(() => expect(audioWritten()).toBeGreaterThan(0));
+
+    mocks.pumpParams?.onInputAudio(speech(600));
+    finish?.();
+
+    await vi.waitFor(() => expect(mocks.synthesize).toHaveBeenCalledWith("You are free at four."));
+    expect(mocks.pump.clearOutputAudio).not.toHaveBeenCalled();
+    await driver.close();
+  });
+
+  it("waits for a caller who pauses mid thought and sends the whole thought as one turn", async () => {
+    mocks.transcribe
+      .mockResolvedValueOnce("Can you check my calendar")
+      .mockResolvedValueOnce("and move the four o'clock.");
+    const driver = await startActive({ stt: { resumeMs: 400 } });
+
+    // The pause is longer than the silence that ends a turn, shorter than the wait after it.
+    mocks.pumpParams?.onInputAudio(Buffer.concat([speech(800), silence(900)]));
+    await vi.waitFor(() => expect(mocks.transcribe).toHaveBeenCalledOnce());
+    await wait(100);
+    expect(mocks.agentRun).not.toHaveBeenCalled();
+    mocks.pumpParams?.onInputAudio(Buffer.concat([speech(800), silence(1_000)]));
+
+    await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledOnce(), { timeout: 3_000 });
+    expect(mocks.agentRun.mock.calls[0]?.[0].text).toBe(
+      "Can you check my calendar and move the four o'clock.",
+    );
+    await driver.close();
+  });
+
+  it("says it did not catch a turn that could not be transcribed", async () => {
+    mocks.transcribe.mockRejectedValue(new Error("the transcriber is down"));
+    const driver = await startActive();
+
+    callerSays();
+
+    await vi.waitFor(() =>
+      expect(mocks.synthesize).toHaveBeenCalledWith("Sorry, I didn't catch that."),
+    );
+    expect(mocks.agentRun).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("the transcriber is down"));
+    await driver.close();
+  });
+
+  it("reopens a transcription stream that has stayed down", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const driver = await startActive({
+        stt: { provider: "deepgram", providers: { deepgram: { apiKey: "key" } } },
+      });
+      mocks.stream.isConnected.mockReturnValue(false);
+
+      mocks.streamParams?.onError(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(mocks.stream.close).toHaveBeenCalledOnce();
+      expect(mocks.stream.connect).toHaveBeenCalledTimes(2);
+      await driver.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hangs up after the goodbye has been heard when the agent asks to", async () => {

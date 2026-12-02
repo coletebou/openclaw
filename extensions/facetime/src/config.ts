@@ -140,15 +140,20 @@ function resolveVoice(value: unknown) {
       /** Shorter sounds are not speech: a click, a cough, a door. */
       minSpeechMs: resolveMs(stt.minSpeechMs, 250, 40, 2_000, "voice.stt.minSpeechMs"),
       /** The quietest level that can be speech. The endpointer raises it over a noisy room. */
-      speechThresholdDbfs: resolveLevel(stt.speechThresholdDbfs, -30),
+      speechThresholdDbfs: resolveLevel(stt.speechThresholdDbfs, -34),
       /** A turn longer than this is cut and sent as it stands. */
       maxUtteranceMs: resolveMs(
         stt.maxUtteranceMs,
-        60_000,
+        30_000,
         2_000,
         300_000,
         "voice.stt.maxUtteranceMs",
       ),
+      /**
+       * After a turn ends, how long the caller has to carry on before it is answered. People
+       * pause mid thought for longer than `silenceMs`; what follows joins the same message.
+       */
+      resumeMs: resolveMs(stt.resumeMs, 600, 0, 5_000, "voice.stt.resumeMs"),
     },
     agent: {
       /** The session that answers. Unset, it is the call's own session of realtime.sessionKey's agent. */

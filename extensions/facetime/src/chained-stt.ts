@@ -70,20 +70,56 @@ export type FaceTimeTranscriber = {
  *   server on this Mac (whisper.cpp's server, an MLX or sherpa server) or for a hosted API;
  * - "command": a command line run once per turn, which prints the transcript;
  * - "media": the host's own audio transcription, as set under `tools.media.audio`.
+ *
+ * When the "http" or "command" backend fails on a turn, that turn is transcribed by "media".
  */
-export async function createFaceTimeTranscriber(params: {
+export async function createFaceTimeTranscriber(
+  params: TranscriberParams & {
+    /** The configured backend failed and the host's own transcription is being tried. */
+    onFallback?: (error: Error) => void;
+  },
+): Promise<FaceTimeTranscriber> {
+  const backend = params.config.voice.stt.local.backend;
+  const primary = await createBackendTranscriber(params, backend);
+  if (backend === "media") {
+    return primary;
+  }
+  // A model server that is down must not leave the call deaf.
+  const media = await createBackendTranscriber(params, "media");
+  return {
+    label: primary.label,
+    async transcribe(pcm, signal) {
+      try {
+        return await primary.transcribe(pcm, signal);
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
+        params.onFallback?.(error instanceof Error ? error : new Error(String(error)));
+        return await media.transcribe(pcm, signal);
+      }
+    },
+  };
+}
+
+type TranscriberParams = {
   config: FaceTimeConfig;
   fullConfig: OpenClawConfig;
   runtime: PluginRuntime;
   agentId: string;
-}): Promise<FaceTimeTranscriber> {
+};
+
+async function createBackendTranscriber(
+  params: TranscriberParams,
+  backend: FaceTimeConfig["voice"]["stt"]["local"]["backend"],
+): Promise<FaceTimeTranscriber> {
   const local = params.config.voice.stt.local;
   const toWav = (pcm: Buffer) =>
     pcm16ToWav(
       resamplePcm(pcm, CALL_SAMPLE_RATE_HZ, TRANSCRIBER_SAMPLE_RATE_HZ),
       TRANSCRIBER_SAMPLE_RATE_HZ,
     );
-  if (local.backend === "http") {
+  if (backend === "http") {
     const baseUrl = (local.baseUrl ?? "").replace(/\/+$/u, "");
     const apiKey = await resolveSecret({
       fullConfig: params.fullConfig,
@@ -134,14 +170,14 @@ export async function createFaceTimeTranscriber(params: {
         return await run(filePath);
       },
     );
-  if (local.backend === "command") {
+  if (backend === "command") {
     return {
       label: `local:command ${local.command[0] ?? ""}`,
-      transcribe: async (pcm) =>
+      transcribe: async (pcm, signal) =>
         await withTurnFile(pcm, async (filePath) => {
           const result = await params.runtime.system.runCommandWithTimeout(
             local.command.map((part) => part.replaceAll("{input}", filePath)),
-            { timeoutMs: local.timeoutMs },
+            { timeoutMs: local.timeoutMs, ...(signal ? { signal } : {}) },
           );
           if (result.code !== 0) {
             throw new Error(
@@ -173,6 +209,7 @@ export type FaceTimeTranscriptionStream = {
   connect: () => Promise<void>;
   /** Caller audio as the call delivers it: PCM16 mono at 24 kHz. */
   sendAudio: (pcm: Buffer) => void;
+  isConnected: () => boolean;
   close: () => void;
 };
 
@@ -242,6 +279,7 @@ export async function openFaceTimeTranscriptionStream(params: {
         session.sendAudio(mulaw ? convertPcmToMulaw8k(pcm, CALL_SAMPLE_RATE_HZ) : pcm);
       }
     },
+    isConnected: () => session.isConnected(),
     close: () => session.close(),
   };
 }
