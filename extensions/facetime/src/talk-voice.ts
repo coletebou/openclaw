@@ -17,14 +17,17 @@ export type FaceTimeSessionOpening = { ready: () => void; failed: (error: Error)
 /** The voices this call's provider and model offer, and the one the call starts in. */
 export function readFaceTimeVoiceCatalog(resolved: ResolvedRealtimeVoiceProvider) {
   const model = normalizeOptionalString(resolved.providerConfig.model);
+  const voices = [
+    ...(resolved.capabilities?.voices ??
+      (model ? resolved.capabilities?.voicesByModel?.[model] : undefined) ??
+      resolved.provider.voices ??
+      []),
+  ];
+  const configured = normalizeOptionalString(resolved.providerConfig.voice);
   return {
-    voice: normalizeOptionalString(resolved.providerConfig.voice),
-    voices: [
-      ...(resolved.capabilities?.voices ??
-        (model ? resolved.capabilities?.voicesByModel?.[model] : undefined) ??
-        resolved.provider.voices ??
-        []),
-    ],
+    // Catalog spelling, so asking for the voice already in use is recognized as a no-op.
+    voice: voices.find((voice) => voice.toLowerCase() === configured?.toLowerCase()) ?? configured,
+    voices,
   };
 }
 
@@ -80,7 +83,9 @@ export function createFaceTimeVoice(params: {
       await closeQuietly(candidate);
       throw error;
     }
-    await closeQuietly(params.adopt(candidate));
+    // The retired session is already silenced; awaiting its close would delay the new
+    // session's confirmation while caller audio can start a competing response.
+    void closeQuietly(params.adopt(candidate));
   };
 
   return {
