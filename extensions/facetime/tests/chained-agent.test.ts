@@ -4,6 +4,10 @@ const mocks = vi.hoisted(() => ({
   runEmbeddedAgent: vi.fn(),
   getSessionEntryAsync: vi.fn(),
   prepareSessionEntryPatch: vi.fn(),
+  runWithWorkAdmission: vi.fn(
+    async (_admission: unknown, run: (signal: AbortSignal) => Promise<unknown>) =>
+      await run(new AbortController().signal),
+  ),
 }));
 
 // mock-isolation: Agent and model lookup are the host's; the fixture names them without loading it.
@@ -40,10 +44,7 @@ function agent(voiceAgent: Record<string, unknown> = {}, realtime: Record<string
         runEmbeddedAgent: mocks.runEmbeddedAgent,
         session: {
           resolveStorePath: vi.fn(() => "/store"),
-          runWithWorkAdmission: vi.fn(
-            async (_admission: unknown, run: (signal: AbortSignal) => Promise<unknown>) =>
-              await run(new AbortController().signal),
-          ),
+          runWithWorkAdmission: mocks.runWithWorkAdmission,
           getSessionEntryAsync: mocks.getSessionEntryAsync,
           prepareSessionEntryPatch: mocks.prepareSessionEntryPatch,
         },
@@ -98,6 +99,41 @@ describe("FaceTime chained agent turn", () => {
     await agent({ history: "none" }).run({ text: "hello", onText: () => {} });
 
     expect(mocks.runEmbeddedAgent.mock.calls[0]?.[0].sessionPersistence).toBe("detached");
+    // The host runs a detached turn outside the session's queue. Holding the session
+    // around it made the turn wait for its own hold, on a real Gateway, for good.
+    expect(mocks.runWithWorkAdmission).not.toHaveBeenCalled();
+  });
+
+  it("holds the session for a turn that is stored", async () => {
+    await agent().run({ text: "hello", onText: () => {} });
+
+    expect(mocks.runWithWorkAdmission).toHaveBeenCalledOnce();
+    expect(mocks.runWithWorkAdmission.mock.calls[0]?.[0]).toMatchObject({
+      storePath: "/store",
+      sessionKey: "agent:bridge:facetime:call-1",
+    });
+  });
+
+  it("gives up a turn that does not come back when the call ends", async () => {
+    mocks.runEmbeddedAgent.mockImplementation(async () => await new Promise(() => {}));
+    const ended = new AbortController();
+    const running = agent({ history: "none" }).run({
+      text: "hello",
+      signal: ended.signal,
+      onText: () => {},
+    });
+
+    ended.abort(new Error("FaceTime call media stopped: call-ended"));
+
+    await expect(running).rejects.toThrow("call media stopped");
+  });
+
+  it("caps a turn at five minutes unless the owner sets another limit", async () => {
+    await agent().run({ text: "hello", onText: () => {} });
+    await agent({ timeoutMs: 45_000 }).run({ text: "hello", onText: () => {} });
+
+    expect(mocks.runEmbeddedAgent.mock.calls[0]?.[0].timeoutMs).toBe(300_000);
+    expect(mocks.runEmbeddedAgent.mock.calls[1]?.[0].timeoutMs).toBe(45_000);
   });
 
   it("uses an explicit session as it is and adds the owner's instructions", async () => {
@@ -144,13 +180,22 @@ describe("FaceTime chained agent turn", () => {
     expect(turn.text).toBe("It's sunny. Seventy degrees. Wear a hat.");
   });
 
-  it("never speaks reasoning, errors or a silent reply", async () => {
+  it("fails the turn when the model call failed, which arrives as an error payload", async () => {
     mocks.runEmbeddedAgent.mockResolvedValue({
-      payloads: [
-        { text: "internal", isReasoning: true },
-        { text: "NO_REPLY" },
-        { text: "boom", isError: true },
-      ],
+      payloads: [{ text: "401 from the model provider", isError: true }],
+      meta: {},
+    });
+    const onText = vi.fn();
+
+    await expect(agent().run({ text: "hello", onText })).rejects.toThrow(
+      "401 from the model provider",
+    );
+    expect(onText).not.toHaveBeenCalled();
+  });
+
+  it("never speaks reasoning or a silent reply", async () => {
+    mocks.runEmbeddedAgent.mockResolvedValue({
+      payloads: [{ text: "internal", isReasoning: true }, { text: "NO_REPLY" }],
       meta: {},
     });
     const onText = vi.fn();
