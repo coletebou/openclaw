@@ -3,6 +3,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { FACETIME_FEED_DEVICE_NAME, FACETIME_MIC_DEVICE_NAME } from "./audio-pump.js";
+import { describeFaceTimeChainedStages } from "./chained-probe.js";
 import { firstLine } from "./command-output.js";
 import type { FaceTimeConfig } from "./config.js";
 import { agentIdFromSessionKey, resolveFaceTimeRealtimeProvider } from "./talk-driver-config.js";
@@ -246,6 +247,31 @@ export async function runFaceTimePreflight(params: {
           "grant Screen & System Audio Recording permission")
         : "the installed native package has no facetime-video-capture helper; calls continue without vision",
     });
+  }
+
+  if (params.config.voice.mode === "chained") {
+    // The chained mode opens no realtime provider. Its own stages are checked instead.
+    let stagesReady = false;
+    let stagesMessage: string;
+    try {
+      stagesMessage = await describeFaceTimeChainedStages(params);
+      stagesReady = true;
+    } catch (error) {
+      stagesMessage = formatErrorMessage(error);
+    }
+    pushCheck(checks, {
+      id: "chained-voice",
+      label: "Chained voice readiness (speech to text, agent, text to speech)",
+      ok: stagesReady,
+      message: stagesMessage,
+    });
+    return {
+      ok: checks.every((check) => check.ok || !check.required),
+      helperConnected: params.helperConnected,
+      currentAudioDefaults,
+      currentAudioError,
+      checks,
+    };
   }
 
   let providerReady = false;

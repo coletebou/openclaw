@@ -223,6 +223,20 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       "operator.admin",
       async () => await (await ensureRuntime()).preflight(),
     );
+    // Runs the chained voice stages with no call. `agent: true` sends the agent a real turn.
+    registerGateway("facetime.voiceProbe", "operator.admin", async ({ params }) => {
+      const record: Record<string, unknown> = params && typeof params === "object" ? params : {};
+      const { probeFaceTimeChainedVoice } = await import("./runtime-api.js");
+      return await probeFaceTimeChainedVoice({
+        config,
+        fullConfig: api.config,
+        runtime: api.runtime,
+        logger: api.logger,
+        text: typeof record.text === "string" ? record.text : undefined,
+        say: typeof record.say === "string" ? record.say : undefined,
+        agent: record.agent === true,
+      });
+    });
     registerGateway("facetime.dial", "operator.write", async ({ params }) => {
       const record = params && typeof params === "object" ? params : {};
       const handle = "handle" in record ? record.handle : undefined;

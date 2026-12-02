@@ -68,6 +68,11 @@ looping abstract head, lit by the agent's voice, for a local OBS browser source.
 [the design](docs/vision-and-avatar.md) and
 [test plan](docs/vision-and-avatar-test-plan.md).
 
+`voice.mode` is `realtime` (the default) or `chained`. Chained mode runs speech to
+text, then a turn of the agent's own session, then text to speech, each stage
+chosen under `voice.stt`, `voice.agent`, and `voice.tts`. It is slower, and the
+agent itself answers. See [chained voice mode](docs/chained-voice.md).
+
 The helper endpoint is not configurable. Node and the native helper consume
 `helper-endpoint.json`, bind loopback only, and derive the port from the user ID.
 The helper creates each connection epoch and authenticates the Gateway before

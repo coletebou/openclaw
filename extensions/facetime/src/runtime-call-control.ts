@@ -6,6 +6,7 @@ import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-ru
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { FACETIME_FEED_DEVICE_NAME, FACETIME_MIC_DEVICE_NAME } from "./audio-pump.js";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
+import { startFaceTimeChainedDriver } from "./chained-driver.js";
 import type { FaceTimeConfig } from "./config.js";
 import {
   FaceTimeHelperAmbiguousError,
@@ -311,7 +312,10 @@ export function createFaceTimeCallControl(params: {
       const callUUID = call.callUUID;
       call.talkStarting = (async () => {
         await routeCallAudio(call);
-        const talk = await startFaceTimeTalkDriver({
+        const chained = params.config.voice.mode === "chained";
+        // Both drivers have one shape; the chained one has no model to show the video to.
+        const startTalk = chained ? startFaceTimeChainedDriver : startFaceTimeTalkDriver;
+        const talk = await startTalk({
           config: params.config,
           fullConfig: params.fullConfig,
           runtime: params.runtime,
@@ -345,7 +349,7 @@ export function createFaceTimeCallControl(params: {
           return;
         }
         call.talk = talk;
-        params.logger.info("[facetime] realtime talk suppression ready");
+        params.logger.info(`[facetime] ${chained ? "chained" : "realtime"} talk suppression ready`);
       })();
     }
     const starting = call.talkStarting;

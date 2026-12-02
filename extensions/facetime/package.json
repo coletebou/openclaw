@@ -28,6 +28,7 @@
     "index.ts",
     "runtime-api.ts",
     "src",
+    "docs/chained-voice.md",
     "docs/phase1-verification.md",
     "docs/vision-and-avatar.md",
     "docs/vision-and-avatar-test-plan.md",

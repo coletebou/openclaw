@@ -179,6 +179,50 @@ This works when the realtime provider lists voices for the selected model; it ne
 no setting. The [call timeline](#call-timeline-and-records) records each change as
 `voice changed: <old> -> <new>`.
 
+### Let the agent itself answer (chained mode)
+
+By default one realtime voice model hears you and speaks, and consults your agent when a
+request needs tools, memory or current facts. Set `voice.mode` to `chained` to have the agent
+itself answer instead: your speech becomes text, the text is an ordinary turn of the agent's
+session, and the reply is spoken by a text-to-speech voice. It is slower, by the time the
+agent takes to answer.
+
+```json5
+{
+  plugins: {
+    entries: {
+      facetime: {
+        config: {
+          voice: {
+            mode: "chained",
+            stt: { provider: "deepgram", providers: { deepgram: {} } },
+            tts: { provider: "elevenlabs" },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+- **Speech to text** (`voice.stt.provider`): `local`, or a realtime transcription provider
+  such as `openai`, `deepgram`, `elevenlabs`, `xai` or `mistral`. With `local`, the Mac finds
+  the end of each turn and transcribes it through `voice.stt.local`: the host's audio
+  transcription (`backend: "media"`), an OpenAI-compatible endpoint such as a Whisper or
+  Parakeet server on the same Mac (`"http"`), or a command line (`"command"`).
+- **The agent** (`voice.agent`): turns run as the owner in a session for the call, under
+  `realtime.toolPolicy`. `voice.agent.sessionKey` names another session, and
+  `voice.agent.history: "none"` sends each turn alone, for an agent whose model is itself a
+  session that remembers.
+- **Text to speech** (`voice.tts`): the same shape as the host `tts` settings, applied to
+  calls only.
+
+Speaking over a reply stops it (`voice.bargeIn`). What you say while the agent is working is
+sent as your next turn. The call timeline gets a `turn timing` line per turn with the time of
+each stage. `openclaw gateway call facetime.voiceProbe --json` runs the stages with no call.
+Vision and changing voice during a call belong to the realtime model and are not available in
+chained mode. The plugin's `docs/chained-voice.md` has every setting.
+
 ### See the caller and show an avatar
 
 Two optional features extend a video call. Both are off by default and neither can
