@@ -371,7 +371,8 @@ export async function startFaceTimeTalkDriver(params: {
       const can = {
         vision: vision !== undefined,
         avatar: params.avatar !== undefined,
-        voice: catalog.voices.length > 0,
+        // A model that cannot call tools, such as GPT-Live, could never use the voice tool.
+        voice: catalog.voices.length > 0 && resolved.capabilities?.supportsToolCalls !== false,
       };
       // A voice change opens a second provider session and retires the first, so a session's
       // callbacks act only while it is the one the call speaks through. Until it is adopted, a

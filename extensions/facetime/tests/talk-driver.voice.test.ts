@@ -93,6 +93,18 @@ describe("FaceTime talk driver voice", () => {
     expect(mocks.sessionParams?.tools?.map((tool) => tool.name)).not.toContain("facetime_voice");
     expect(mocks.sessionParams?.instructions).not.toContain("Voice:");
     await withoutCatalog.close();
+
+    // Voices alone are not enough: a model that cannot call tools is not promised one.
+    resetTalkDriverMocks();
+    mocks.resolveProvider.mockImplementation((() => ({
+      provider: { id: "openai", voices },
+      providerConfig: { voice: "cedar" },
+      capabilities: { supportsToolCalls: false },
+    })) as never);
+    const withoutTools = await startReadyFaceTimeTalkDriver();
+    expect(mocks.sessionParams?.tools?.map((tool) => tool.name)).not.toContain("facetime_voice");
+    expect(mocks.sessionParams?.instructions).not.toContain("Voice:");
+    await withoutTools.close();
   });
 
   it("moves the call to a session in the new voice, which confirms the change", async () => {
