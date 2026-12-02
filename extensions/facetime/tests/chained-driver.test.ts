@@ -268,6 +268,66 @@ describe("FaceTime chained driver", () => {
     await driver.close();
   });
 
+  it("apologizes when the turn fails after the agent has said part of the answer", async () => {
+    mocks.agentRun.mockImplementation(async (turn: AgentTurn) => {
+      turn.onText("Let me check.");
+      return { text: "Let me check.", hangup: false, aborted: false, error: "tool timed out" };
+    });
+    const driver = await startActive();
+
+    callerSays();
+
+    await vi.waitFor(() =>
+      expect(mocks.synthesize).toHaveBeenCalledWith("Sorry, I couldn't get an answer just now."),
+    );
+    expect(mocks.synthesize).toHaveBeenCalledWith("Let me check.");
+    await driver.close();
+  });
+
+  it("waits for a provider's transcript of what the caller added before answering", async () => {
+    const driver = await startActive({
+      stt: { provider: "deepgram", providers: { deepgram: { apiKey: "key" } }, resumeMs: 200 },
+    });
+
+    // The provider has reported the first half. The caller carries on and stops again; the
+    // provider's transcript of the second half is still on its way.
+    mocks.streamParams?.onTranscript("Can you check my calendar");
+    mocks.pumpParams?.onInputAudio(Buffer.concat([speech(800), silence(1_000)]));
+    await wait(300);
+    expect(mocks.agentRun).not.toHaveBeenCalled();
+    mocks.streamParams?.onTranscript("and move the four o'clock.");
+
+    await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledOnce(), { timeout: 3_000 });
+    expect(mocks.agentRun.mock.calls[0]?.[0].text).toBe(
+      "Can you check my calendar and move the four o'clock.",
+    );
+    await driver.close();
+  });
+
+  it("transcribes the rest of the call here when a provider's stream stays down", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const driver = await startActive({
+        stt: { provider: "deepgram", providers: { deepgram: { apiKey: "key" } } },
+      });
+      mocks.stream.isConnected.mockReturnValue(false);
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        mocks.streamParams?.onError(new Error("socket closed"));
+        await vi.advanceTimersByTimeAsync(2_100);
+      }
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("stayed down"));
+
+      vi.useRealTimers();
+      callerSays();
+
+      await vi.waitFor(() => expect(mocks.transcribe).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledOnce());
+      await driver.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says it did not catch a turn that could not be transcribed", async () => {
     mocks.transcribe.mockRejectedValue(new Error("the transcriber is down"));
     const driver = await startActive();

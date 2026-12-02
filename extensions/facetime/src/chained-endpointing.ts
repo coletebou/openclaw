@@ -35,6 +35,9 @@ const CLOSED_MIC_RMS = 0.001; // -60 dBFS
 // speech level, which the vowels of any sentence are and a room is not.
 const CLEAR_VOICE_MARGIN = 2; // 6 dB
 const CLEAR_VOICE_HOPS = 5;
+// A sound has this long to prove it is a voice. Until then it may be the caller starting to
+// speak; after that, unproven, it is the room, and nothing waits for it.
+const PROOF_MS = 700;
 
 export type FaceTimeUtterance = {
   /** The turn's audio, PCM16 mono at 24 kHz. Empty when the endpointer does not collect. */
@@ -78,6 +81,7 @@ export function createFaceTimeEndpointer(params: {
   let pending: Buffer = Buffer.alloc(0);
   let preroll: Buffer[] = [];
   let loudRun = 0;
+  let clearRun = 0;
   // The room's level. Until the line shows otherwise, a room the floor setting clears.
   let room = floorRms / NOISE_MARGIN;
   let turn:
@@ -108,6 +112,7 @@ export function createFaceTimeEndpointer(params: {
     const ended = turn;
     turn = undefined;
     loudRun = 0;
+    clearRun = 0;
     preroll = [];
     if (!ended || !isSpeech(ended)) {
       return;
@@ -134,6 +139,10 @@ export function createFaceTimeEndpointer(params: {
     get speaking() {
       return turn?.announced === true;
     },
+    /** The caller is speaking, or a sound has just begun that may yet prove to be them. */
+    get mayBeSpeaking() {
+      return turn !== undefined && (turn.announced || turn.total * HOP_MS < PROOF_MS);
+    },
     push(pcm: Buffer) {
       const audio = pending.byteLength > 0 ? Buffer.concat([pending, pcm]) : pcm;
       const complete = audio.byteLength - (audio.byteLength % HOP_BYTES);
@@ -143,6 +152,7 @@ export function createFaceTimeEndpointer(params: {
         const hop = audio.subarray(offset, offset + HOP_BYTES);
         const level = loudness(hopRms(hop));
         loudRun = level > 0 ? loudRun + 1 : 0;
+        clearRun = level > 0 ? clearRun + (level > 1 ? 1 : 0) : 0;
         if (!turn) {
           if (params.collect) {
             preroll.push(Buffer.from(hop));
@@ -155,7 +165,7 @@ export function createFaceTimeEndpointer(params: {
               hops: preroll,
               total: preroll.length,
               voiced: loudRun,
-              clear: level > 1 ? 1 : 0,
+              clear: clearRun,
               silent: 0,
               announced: false,
             };
@@ -193,6 +203,8 @@ export function createFaceTimeEndpointer(params: {
       pending = Buffer.alloc(0);
       preroll = [];
       loudRun = 0;
+      clearRun = 0;
+      clearRun = 0;
       turn = undefined;
     },
   };

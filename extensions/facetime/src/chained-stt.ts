@@ -71,7 +71,8 @@ export type FaceTimeTranscriber = {
  * - "command": a command line run once per turn, which prints the transcript;
  * - "media": the host's own audio transcription, as set under `tools.media.audio`.
  *
- * When the "http" or "command" backend fails on a turn, that turn is transcribed by "media".
+ * With `voice.stt.local.fallback` "media", a turn the "http" or "command" backend fails on is
+ * transcribed by "media". It is off by default: "media" may be a hosted model.
  */
 export async function createFaceTimeTranscriber(
   params: TranscriberParams & {
@@ -81,10 +82,10 @@ export async function createFaceTimeTranscriber(
 ): Promise<FaceTimeTranscriber> {
   const backend = params.config.voice.stt.local.backend;
   const primary = await createBackendTranscriber(params, backend);
-  if (backend === "media") {
+  if (backend === "media" || params.config.voice.stt.local.fallback !== "media") {
     return primary;
   }
-  // A model server that is down must not leave the call deaf.
+  // Asked for, so that a model server that is down does not leave the call deaf.
   const media = await createBackendTranscriber(params, "media");
   return {
     label: primary.label,

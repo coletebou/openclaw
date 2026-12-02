@@ -42,6 +42,7 @@ export type FaceTimeVoiceMode = (typeof FACETIME_VOICE_MODES)[number];
 /** The built-in speech-to-text stage: this Mac hears the turn end, then transcribes the utterance. */
 export const FACETIME_LOCAL_STT_PROVIDER = "local";
 const LOCAL_STT_BACKENDS = ["media", "http", "command"] as const;
+const LOCAL_STT_FALLBACKS = ["none", "media"] as const;
 const STT_AUDIO_FORMATS = ["mulaw-8k", "pcm16-24k"] as const;
 const AGENT_HISTORY_MODES = ["call", "none"] as const;
 const DEFAULT_CHAINED_GREETING = "Hey, I'm here.";
@@ -132,6 +133,17 @@ function resolveVoice(value: unknown) {
         model: normalizeOptionalString(local.model),
         apiKey: local.apiKey,
         language: normalizeOptionalString(local.language),
+        /**
+         * What transcribes a turn when the "http" or "command" backend fails: nothing, or the
+         * host's own transcription. Off unless asked for, because the host's transcription
+         * may be a hosted model and a local backend may have been chosen to keep audio here.
+         */
+        fallback: resolveChoice(
+          local.fallback,
+          LOCAL_STT_FALLBACKS,
+          "none",
+          "voice.stt.local.fallback",
+        ),
         command,
         timeoutMs: resolveMs(local.timeoutMs, 30_000, 1_000, 120_000, "voice.stt.local.timeoutMs"),
       },

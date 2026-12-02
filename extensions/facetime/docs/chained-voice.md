@@ -19,14 +19,7 @@ mode, and nothing under `realtime` except `sessionKey` and `toolPolicy` applies 
         config: {
           voice: {
             mode: "chained",
-            stt: {
-              provider: "local",
-              local: {
-                backend: "http",
-                baseUrl: "http://127.0.0.1:8090/v1",
-                model: "parakeet-tdt-0.6b-v2",
-              },
-            },
+            stt: { provider: "local", local: { backend: "http", baseUrl: "http://127.0.0.1:8090/v1", model: "parakeet-tdt-0.6b-v2" } },
             agent: { history: "call" },
             tts: { provider: "elevenlabs", providers: { elevenlabs: { voiceId: "..." } } },
           },
@@ -44,20 +37,22 @@ mode, and nothing under `realtime` except `sessionKey` and `toolPolicy` applies 
 **`"local"` (the default).** This Mac finds where each turn ends, then transcribes the finished
 turn. `voice.stt.local.backend` says how:
 
-| Backend   | What transcribes                                                                              | Settings                                      |
-| --------- | --------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `media`   | The host's own audio transcription, as set under `tools.media.audio` (the default)            | `language`                                    |
-| `http`    | An OpenAI-compatible `/audio/transcriptions` endpoint: a model server on this Mac, or an API  | `baseUrl`, `model`, `apiKey`, `language`      |
-| `command` | A command line run once per turn that prints the transcript; `{input}` is the turn's WAV file | `command` (an array), for example whisper.cpp |
+| Backend   | What transcribes                                                                              | Settings                                         |
+| --------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `media`   | The host's own audio transcription, as set under `tools.media.audio` (the default)             | `language`                                       |
+| `http`    | An OpenAI-compatible `/audio/transcriptions` endpoint: a model server on this Mac, or an API  | `baseUrl`, `model`, `apiKey`, `language`         |
+| `command` | A command line run once per turn that prints the transcript; `{input}` is the turn's WAV file | `command` (an array), for example whisper.cpp    |
 
 `http` suits a model kept loaded by a local server (whisper.cpp's `whisper-server`, an MLX or
 sherpa-onnx server for Whisper, Parakeet or Moonshine): there is no model load per turn. The
 same backend reaches a hosted API by its base URL and key. `command` loads the model on every
 turn, which costs a second or more with anything but a small model.
 
-When the `http` or `command` backend fails on a turn, that turn is transcribed by `media`, so
-a model server that is down does not leave the call deaf. A turn that cannot be transcribed at
-all is answered with "Sorry, I didn't catch that."
+A turn the `http` or `command` backend fails on is answered with "Sorry, I didn't catch that."
+Set `voice.stt.local.fallback: "media"` to have such a turn transcribed by the host's own
+transcription instead, so a model server that is down does not leave the call deaf. It is off
+by default because the host's transcription may be a hosted model: with it on, a call's audio
+can leave this Mac even though a local backend was chosen.
 
 The end of a turn is `voice.stt.silenceMs` (900) of quiet after speech. Speech is audio above
 `voice.stt.speechThresholdDbfs` (-34), or above a margin over the room when the room is louder
@@ -72,7 +67,8 @@ answered, lower it for faster replies.
 
 **A realtime transcription provider** (`openai`, `deepgram`, `elevenlabs`, `xai`, `mistral`, or
 any other registered one). The provider hears the caller's audio as a stream and finds the
-turns itself. Its settings go under `voice.stt.providers.<id>`, in the provider's own keys;
+turns itself. If its stream goes down and stays down, the rest of the call is transcribed
+through `voice.stt.local`. Its settings go under `voice.stt.providers.<id>`, in the provider's own keys;
 `apiKey` accepts a SecretRef. Providers are sent mu-law at 8 kHz, which every bundled one
 accepts with no further settings. To send the call's full PCM16 at 24 kHz instead, set
 `voice.stt.audioFormat: "pcm16-24k"` and the provider's own encoding and sample-rate keys.

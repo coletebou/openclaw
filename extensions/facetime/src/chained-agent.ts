@@ -89,6 +89,8 @@ export type FaceTimeAgentTurn = {
   text: string;
   hangup: boolean;
   aborted: boolean;
+  /** The turn failed after part of the reply had been written. */
+  error?: string;
 };
 
 /**
@@ -166,7 +168,11 @@ export function createFaceTimeChainedAgent(params: {
         throw new Error(`FaceTime agent session "${sessionKey}" could not be initialized`);
       }
       const sessionId = sessionEntry.sessionId;
-      const { provider, model } = resolveDefaultModelForAgent({ cfg, agentId });
+      // Newer hosts answer with nothing for an agent that has no model of its own.
+      const configured: { provider: string; model: string } | undefined =
+        resolveDefaultModelForAgent({ cfg, agentId });
+      const provider = configured?.provider ?? agentRuntime.defaults.provider;
+      const model = configured?.model ?? agentRuntime.defaults.model;
       const spoken: string[] = [];
       const filter = createHangupMarkerFilter((text) => {
         spoken.push(text);
@@ -213,12 +219,13 @@ export function createFaceTimeChainedAgent(params: {
       const final = payloads.map(visibleText).filter(Boolean).join(" ");
       // A failed model call comes back as an error payload, not as a rejection.
       const failure = payloads.find((payload) => payload.isError);
-      if (failure && !final && spoken.length === 0) {
-        throw new Error(
-          typeof failure.text === "string" && failure.text.trim()
-            ? failure.text.trim().slice(0, 300)
-            : "the agent's turn ended with an error",
-        );
+      const error = failure
+        ? typeof failure.text === "string" && failure.text.trim()
+          ? failure.text.trim().slice(0, 300)
+          : "the agent's turn ended with an error"
+        : undefined;
+      if (error && !final && spoken.length === 0) {
+        throw new Error(error);
       }
       // The final reply repeats what the blocks delivered. Speak only what they did not.
       const alreadySpoken = squash(spoken.join(""));
@@ -238,6 +245,7 @@ export function createFaceTimeChainedAgent(params: {
         text: spoken.join(" ").replace(/\s+/gu, " ").trim(),
         hangup,
         aborted: result.meta?.aborted === true,
+        ...(error ? { error } : {}),
       };
     };
     // A turn that stores nothing takes no hold on the session. The host runs such a turn

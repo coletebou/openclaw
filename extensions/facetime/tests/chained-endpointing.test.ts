@@ -118,6 +118,30 @@ describe("FaceTime chained endpointer", () => {
     expect(detector.speaking).toBe(false);
   });
 
+  it("gives a new sound a moment to prove it is the caller, and no longer", () => {
+    // Replies wait while the caller may be speaking. A room that stays at the speech level
+    // without a voice in it must not hold them: on a recorded call that was 42 seconds.
+    const { detector } = endpointer();
+    const murmur = (ms: number) => {
+      const parts: Buffer[] = [];
+      for (let at = 0; at < ms; at += 200) {
+        parts.push(tone(-28, 120), tone(-45, 80));
+      }
+      return Buffer.concat(parts);
+    };
+
+    detector.push(Buffer.concat([silence(200), murmur(400)]));
+    expect(detector.mayBeSpeaking).toBe(true);
+
+    detector.push(murmur(1_000));
+    expect(detector.hearing).toBe(true);
+    expect(detector.mayBeSpeaking).toBe(false);
+
+    detector.reset();
+    detector.push(Buffer.concat([silence(200), speech(1_200)]));
+    expect(detector.mayBeSpeaking).toBe(true);
+  });
+
   it("cuts a turn that never pauses at the length limit and keeps listening", () => {
     const { detector, turns } = endpointer({ maxUtteranceMs: 2_000 });
 

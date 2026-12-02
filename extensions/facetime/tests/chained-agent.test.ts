@@ -36,6 +36,7 @@ function agent(voiceAgent: Record<string, unknown> = {}, realtime: Record<string
     fullConfig: {} as never,
     runtime: {
       agent: {
+        defaults: { provider: "default-provider", model: "default-model" },
         resolveAgentDir: vi.fn(() => "/agents/bridge"),
         resolveAgentWorkspaceDir: vi.fn(() => "/workspace"),
         ensureAgentWorkspace: vi.fn(async () => {}),
@@ -191,6 +192,23 @@ describe("FaceTime chained agent turn", () => {
       "401 from the model provider",
     );
     expect(onText).not.toHaveBeenCalled();
+  });
+
+  it("reports a turn that failed after part of the reply was written", async () => {
+    mocks.runEmbeddedAgent.mockImplementation(async (params: RunParams) => {
+      params.onBlockReply({ text: "Let me check." });
+      return {
+        payloads: [{ text: "Let me check." }, { text: "tool backend timed out", isError: true }],
+        meta: {},
+      };
+    });
+
+    await expect(agent().run({ text: "hello", onText: () => {} })).resolves.toEqual({
+      text: "Let me check.",
+      hangup: false,
+      aborted: false,
+      error: "tool backend timed out",
+    });
   });
 
   it("never speaks reasoning or a silent reply", async () => {

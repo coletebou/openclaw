@@ -59,7 +59,12 @@ describe("facetime config", () => {
       resumeMs: 600,
       speechThresholdDbfs: -34,
     });
-    expect(voice.stt.local).toMatchObject({ backend: "media", command: [], timeoutMs: 30_000 });
+    expect(voice.stt.local).toMatchObject({
+      backend: "media",
+      fallback: "none",
+      command: [],
+      timeoutMs: 30_000,
+    });
     expect(voice.agent).toEqual({
       sessionKey: undefined,
       history: "call",
@@ -111,6 +116,10 @@ describe("facetime config", () => {
     [{ stt: { silenceMs: 50 } }, "voice.stt.silenceMs must be a number from 200 to 5000"],
     [{ stt: { speechThresholdDbfs: 3 } }, "voice.stt.speechThresholdDbfs must be a number"],
     [{ stt: { local: { backend: "http" } } }, "voice.stt.local.baseUrl is required"],
+    [
+      { stt: { local: { fallback: "cloud" } } },
+      "voice.stt.local.fallback must be one of none, media",
+    ],
     [
       { stt: { local: { backend: "command", command: ["whisper-cli"] } } },
       "must be a command line that contains {input}",
