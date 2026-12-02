@@ -55,9 +55,11 @@ sherpa-onnx server for Whisper, Parakeet or Moonshine): there is no model load p
 same backend reaches a hosted API by its base URL and key. `command` loads the model on every
 turn, which costs a second or more with anything but a small model.
 
-When the `http` or `command` backend fails on a turn, that turn is transcribed by `media`, so
-a model server that is down does not leave the call deaf. A turn that cannot be transcribed at
-all is answered with "Sorry, I didn't catch that."
+A turn the `http` or `command` backend fails on is answered with "Sorry, I didn't catch that."
+Set `voice.stt.local.fallback: "media"` to have such a turn transcribed by the host's own
+transcription instead, so a model server that is down does not leave the call deaf. It is off
+by default because the host's transcription may be a hosted model: with it on, a call's audio
+can leave this Mac even though a local backend was chosen.
 
 The end of a turn is `voice.stt.silenceMs` (900) of quiet after speech. Speech is audio above
 `voice.stt.speechThresholdDbfs` (-34), or above a margin over the room when the room is louder
@@ -72,7 +74,8 @@ answered, lower it for faster replies.
 
 **A realtime transcription provider** (`openai`, `deepgram`, `elevenlabs`, `xai`, `mistral`, or
 any other registered one). The provider hears the caller's audio as a stream and finds the
-turns itself. Its settings go under `voice.stt.providers.<id>`, in the provider's own keys;
+turns itself. If its stream goes down and stays down, the rest of the call is transcribed
+through `voice.stt.local`. Its settings go under `voice.stt.providers.<id>`, in the provider's own keys;
 `apiKey` accepts a SecretRef. Providers are sent mu-law at 8 kHz, which every bundled one
 accepts with no further settings. To send the call's full PCM16 at 24 kHz instead, set
 `voice.stt.audioFormat: "pcm16-24k"` and the provider's own encoding and sample-rate keys.

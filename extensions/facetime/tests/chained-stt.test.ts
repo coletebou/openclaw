@@ -79,12 +79,32 @@ describe("FaceTime chained local transcriber", () => {
     expect(existsSync(seen?.argv[3] ?? "")).toBe(false);
   });
 
-  it("transcribes the turn with the host when the configured backend fails", async () => {
-    // A model server that is down, or a command that breaks, must not leave the call deaf.
+  it("keeps a failed turn on this Mac unless the host's transcription was asked for", async () => {
+    // The host's transcription may be a hosted model, and a local backend may be a choice
+    // to keep the caller's audio here.
+    const transcribeAudioFile = vi.fn();
+    const local = await transcriber(
+      { local: { backend: "command", command: ["stt", "{input}"] } },
+      {
+        system: {
+          runCommandWithTimeout: vi.fn(async () => ({ code: 3, stdout: "", stderr: "no model" })),
+        },
+        mediaUnderstanding: { transcribeAudioFile },
+      },
+    );
+
+    await expect(local.transcribe(pcm(500))).rejects.toThrow("exited 3: no model");
+    expect(transcribeAudioFile).not.toHaveBeenCalled();
+  });
+
+  it("transcribes the turn with the host when the backend fails and that was asked for", async () => {
+    // A model server that is down, or a command that breaks, then does not leave the call deaf.
     const onFallback = vi.fn();
     const transcribeAudioFile = vi.fn(async () => ({ text: "From the host." }));
     const local = await createFaceTimeTranscriber({
-      config: config({ local: { backend: "command", command: ["stt", "{input}"] } }),
+      config: config({
+        local: { backend: "command", command: ["stt", "{input}"], fallback: "media" },
+      }),
       fullConfig: {} as never,
       runtime: {
         system: {
@@ -104,7 +124,7 @@ describe("FaceTime chained local transcriber", () => {
 
   it("fails the turn when the host cannot transcribe it either", async () => {
     const local = await transcriber(
-      { local: { backend: "command", command: ["stt", "{input}"] } },
+      { local: { backend: "command", command: ["stt", "{input}"], fallback: "media" } },
       {
         system: {
           runCommandWithTimeout: vi.fn(async () => ({ code: 3, stdout: "", stderr: "no model" })),
@@ -124,7 +144,7 @@ describe("FaceTime chained local transcriber", () => {
     const ended = new AbortController();
     const transcribeAudioFile = vi.fn();
     const local = await transcriber(
-      { local: { backend: "command", command: ["stt", "{input}"] } },
+      { local: { backend: "command", command: ["stt", "{input}"], fallback: "media" } },
       {
         system: {
           runCommandWithTimeout: vi.fn(async () => {

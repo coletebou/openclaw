@@ -81,6 +81,7 @@
                   "model": { "type": "string" },
                   "apiKey": {},
                   "language": { "type": "string" },
+                  "fallback": { "type": "string", "enum": ["none", "media"], "default": "none" },
                   "command": { "type": "array", "items": { "type": "string" } },
                   "timeoutMs": {
                     "type": "number",
