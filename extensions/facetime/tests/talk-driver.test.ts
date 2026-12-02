@@ -156,6 +156,57 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(mocks.pump.clearOutputAudio).not.toHaveBeenCalled();
   });
 
+  it("lets a finished filler line play out under the response that follows it", async () => {
+    await startReadyFaceTimeTalkDriver();
+    mocks.sessionParams?.onEvent({
+      direction: "server",
+      type: "response.created",
+      responseId: "filler",
+    });
+    mocks.sessionParams?.audioSink.sendAudio(Buffer.alloc(480));
+    mocks.pump.queuedAudioFrames.mockReturnValue(24 * 4_570);
+    mocks.sessionParams?.onResponseDone?.({ status: "completed", responseId: "filler" });
+    mocks.sessionParams?.onEvent({
+      direction: "server",
+      type: "response.created",
+      responseId: "answer",
+    });
+
+    expect(mocks.pump.clearOutputAudio).not.toHaveBeenCalled();
+    // The settled filler's late terminal does not touch the answer.
+    mocks.sessionParams?.onResponseDone?.({ status: "completed", responseId: "filler" });
+    expect(mocks.pump.finishOutputAudio).toHaveBeenCalledOnce();
+    mocks.sessionParams?.onResponseDone?.({ status: "completed", responseId: "answer" });
+    expect(mocks.pump.finishOutputAudio).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["is still being generated", undefined, 24 * 1_000],
+    ["has more than 8 s left to play", "completed", 24 * 8_001],
+  ] as const)(
+    "cuts over to the next response when the current one %s",
+    async (_case, status, queued) => {
+      await startReadyFaceTimeTalkDriver();
+      mocks.sessionParams?.onEvent({
+        direction: "server",
+        type: "response.created",
+        responseId: "first",
+      });
+      mocks.sessionParams?.audioSink.sendAudio(Buffer.alloc(480));
+      mocks.pump.queuedAudioFrames.mockReturnValue(queued);
+      if (status) {
+        mocks.sessionParams?.onResponseDone?.({ status, responseId: "first" });
+      }
+      mocks.sessionParams?.onEvent({
+        direction: "server",
+        type: "response.created",
+        responseId: "second",
+      });
+
+      expect(mocks.pump.clearOutputAudio).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["cancelled", "failed"] as const)(
     "flushes native playback for a %s response outcome without killing the carrier",
     async (status) => {
