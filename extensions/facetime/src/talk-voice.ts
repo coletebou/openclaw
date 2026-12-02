@@ -63,10 +63,11 @@ export function createFaceTimeVoice(params: {
   trace: (detail: string) => void;
   /** Resolves the call's provider as it would be configured to speak in `voice`. */
   resolve: (voice: string) => Promise<ResolvedRealtimeVoiceProvider>;
-  /** Creates a session of that provider. It stays silent until adopted. */
+  /** Creates a session of that provider that takes the call over in `voice`. Silent until adopted. */
   open: (
     provider: ResolvedRealtimeVoiceProvider,
     opening: FaceTimeSessionOpening,
+    voice: string,
   ) => RealtimeVoiceBridgeSession;
   /** Makes an opened session the call's and returns the session it replaces. */
   adopt: (session: RealtimeVoiceBridgeSession) => RealtimeVoiceBridgeSession | undefined;
@@ -83,10 +84,11 @@ export function createFaceTimeVoice(params: {
     }
     const ready = createDeferred<void>();
     void ready.promise.catch(() => {});
-    const candidate = params.open(provider, {
-      ready: () => ready.resolve(),
-      failed: (error) => ready.reject(error),
-    });
+    const candidate = params.open(
+      provider,
+      { ready: () => ready.resolve(), failed: (error) => ready.reject(error) },
+      voice,
+    );
     try {
       await raceWithTimeout(
         // The ended call is listed first, so it wins over a session that became ready too late.
@@ -134,7 +136,12 @@ export function createFaceTimeVoice(params: {
       } else if (!voice) {
         result = { ok: false, error: `no voice named "${wanted}"`, voices: params.voices };
       } else if (voice === current) {
-        result = { ok: true, voice, changed: false };
+        // Worded so it cannot be read as a change that failed.
+        result = {
+          ok: true,
+          voice,
+          message: `You are already speaking in ${voice}. Nothing needs to change.`,
+        };
       } else if (changing) {
         result = { ok: false, error: "a voice change is already under way" };
       } else {
@@ -156,7 +163,7 @@ export function createFaceTimeVoice(params: {
           params
             .getBridge()
             ?.triggerGreeting(
-              `Your speaking voice has just changed to ${voice} because the caller asked for it. Tell the caller in one short sentence that this is your new voice, then carry on the conversation.`,
+              `The voice change the caller asked for is complete: you now speak as ${voice}. Do not call any tool. Tell the caller in one short sentence that this is your new voice, ${voice}.`,
             );
           return;
         }
