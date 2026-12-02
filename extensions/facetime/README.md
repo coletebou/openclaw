@@ -37,7 +37,10 @@ openclaw gateway restart
   This plugin validates native protocol version 1, the exact OpenClaw
   Foundation Developer ID identity, and Apple notarization before activation.
 - `src/talk-driver.ts` owns provider response/tool generations and exact agent
-  consult cancellation.
+  consult cancellation; `src/talk-response-playback.ts` follows the response the
+  caller is hearing on the call's media clock.
+- `src/talk-voice.ts` owns the model's `facetime_voice` tool and the mid-call voice
+  change, which hands the call to a second provider session in the new voice.
 - `src/video-capture.ts` owns the optional call-window capture child and its single
   in-memory frame; `src/talk-vision.ts` owns the model's `facetime_look` tool.
 - `src/avatar-feed.ts` owns the optional `/facetime/avatar` page and its view-only
