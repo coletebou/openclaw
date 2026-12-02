@@ -19,6 +19,10 @@ const CHAINED_SYSTEM_PROMPT = [
   `When the caller clearly asks to hang up or end the call, say a short goodbye and end your reply with ${FACETIME_HANGUP_MARKER}.`,
 ].join(" ");
 
+// A turn may use tools for minutes, but a caller is waiting in silence. Longer turns are a setting.
+const DEFAULT_TURN_TIMEOUT_MS = 300_000;
+const TURN_WATCHDOG_SLACK_MS = 5_000;
+
 type ReplyPayload = { text?: unknown; isError?: boolean; isReasoning?: boolean };
 
 function visibleText(payload: ReplyPayload): string {
@@ -130,99 +134,140 @@ export function createFaceTimeChainedAgent(params: {
     onText: (text: string) => void;
   }): Promise<FaceTimeAgentTurn> => {
     const storePath = agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId });
-    return await agentRuntime.session.runWithWorkAdmission(
-      { storePath, sessionKey, signal: turn.signal },
-      async (abortSignal) => {
-        const agentDir = agentRuntime.resolveAgentDir(cfg, agentId);
-        const workspaceDir = agentRuntime.resolveAgentWorkspaceDir(cfg, agentId);
-        await agentRuntime.ensureAgentWorkspace({ dir: workspaceDir });
-        const now = Date.now();
-        let sessionEntry = await agentRuntime.session.getSessionEntryAsync({
-          storePath,
-          sessionKey,
-        });
-        if (!sessionEntry?.sessionId) {
-          sessionEntry =
-            (await agentRuntime.session.prepareSessionEntryPatch({
-              storePath,
-              sessionKey,
-              replaceEntry: true,
-              fallbackEntry: sessionEntry ?? { sessionId: randomUUID(), updatedAt: now },
-              prepare: (entry) =>
-                entry.sessionId
-                  ? { ...entry }
-                  : { ...entry, sessionId: randomUUID(), updatedAt: now },
-            })) ?? undefined;
-        }
-        if (!sessionEntry?.sessionId) {
-          throw new Error(`FaceTime agent session "${sessionKey}" could not be initialized`);
-        }
-        const sessionId = sessionEntry.sessionId;
-        const { provider, model } = resolveDefaultModelForAgent({ cfg, agentId });
-        const spoken: string[] = [];
-        const filter = createHangupMarkerFilter((text) => {
-          spoken.push(text);
-          turn.onText(text);
-        });
-        turns += 1;
-        const result = await agentRuntime.runEmbeddedAgent({
-          sessionId,
-          sessionKey,
-          sessionTarget: { agentId, sessionId, sessionKey, storePath },
-          sessionPersistence: voiceAgent.history === "none" ? "detached" : "durable",
-          sandboxSessionKey: sessionKey,
-          agentId,
-          messageProvider: AGENT_CONSULT_MESSAGE_PROVIDER,
-          workspaceDir,
-          agentDir,
-          config: cfg,
-          prompt: turn.text,
-          transcriptPrompt: turn.text,
-          inputProvenance: { kind: "external_user", sourceChannel: AGENT_CONSULT_MESSAGE_PROVIDER },
-          provider,
-          model,
-          thinkLevel: agentRuntime.resolveThinkingDefault({ cfg, provider, model }),
-          verboseLevel: "off",
-          timeoutMs: voiceAgent.timeoutMs ?? agentRuntime.resolveAgentTimeoutMs({ cfg }),
-          runId: `facetime:${call}:${turns}:${randomUUID()}`,
-          lane: `facetime:${call}`,
-          extraSystemPrompt,
-          senderId: params.senderId,
-          senderIsOwner: true,
-          toolsAllow: resolveRealtimeVoiceAgentConsultToolsAllow(params.config.realtime.toolPolicy),
-          abortSignal,
-          // Text is handed over as each stretch of it ends, so speech starts before the turn does.
-          blockReplyBreak: "text_end",
-          blockReplyChunking: { minChars: 24, maxChars: 320, breakPreference: "sentence" },
-          onBlockReply: (payload: ReplyPayload) => {
-            const text = visibleText(payload);
-            if (text) {
-              filter.push(text);
-            }
-          },
-        });
-        const final = (result.payloads ?? []).map(visibleText).filter(Boolean).join(" ");
-        // The final reply repeats what the blocks delivered. Speak only what they did not.
-        const alreadySpoken = squash(spoken.join(""));
-        if (!alreadySpoken) {
-          filter.push(final);
-        } else if (squash(final).startsWith(alreadySpoken)) {
-          let consumed = 0;
-          let at = 0;
-          while (at < final.length && consumed < alreadySpoken.length) {
-            consumed += /\s/u.test(final[at] ?? "") ? 0 : 1;
-            at += 1;
+    const timeoutMs =
+      voiceAgent.timeoutMs ??
+      Math.min(agentRuntime.resolveAgentTimeoutMs({ cfg }), DEFAULT_TURN_TIMEOUT_MS);
+    // The run has its own timeout. This one also covers a turn that never starts running.
+    const watchdog = AbortSignal.timeout(timeoutMs + TURN_WATCHDOG_SLACK_MS);
+    const signal = turn.signal ? AbortSignal.any([turn.signal, watchdog]) : watchdog;
+    const runTurn = async (abortSignal: AbortSignal): Promise<FaceTimeAgentTurn> => {
+      const agentDir = agentRuntime.resolveAgentDir(cfg, agentId);
+      const workspaceDir = agentRuntime.resolveAgentWorkspaceDir(cfg, agentId);
+      await agentRuntime.ensureAgentWorkspace({ dir: workspaceDir });
+      const now = Date.now();
+      let sessionEntry = await agentRuntime.session.getSessionEntryAsync({
+        storePath,
+        sessionKey,
+      });
+      if (!sessionEntry?.sessionId) {
+        sessionEntry =
+          (await agentRuntime.session.prepareSessionEntryPatch({
+            storePath,
+            sessionKey,
+            replaceEntry: true,
+            fallbackEntry: sessionEntry ?? { sessionId: randomUUID(), updatedAt: now },
+            prepare: (entry) =>
+              entry.sessionId
+                ? { ...entry }
+                : { ...entry, sessionId: randomUUID(), updatedAt: now },
+          })) ?? undefined;
+      }
+      if (!sessionEntry?.sessionId) {
+        throw new Error(`FaceTime agent session "${sessionKey}" could not be initialized`);
+      }
+      const sessionId = sessionEntry.sessionId;
+      const { provider, model } = resolveDefaultModelForAgent({ cfg, agentId });
+      const spoken: string[] = [];
+      const filter = createHangupMarkerFilter((text) => {
+        spoken.push(text);
+        turn.onText(text);
+      });
+      turns += 1;
+      const result = await agentRuntime.runEmbeddedAgent({
+        sessionId,
+        sessionKey,
+        sessionTarget: { agentId, sessionId, sessionKey, storePath },
+        sessionPersistence: voiceAgent.history === "none" ? "detached" : "durable",
+        sandboxSessionKey: sessionKey,
+        agentId,
+        messageProvider: AGENT_CONSULT_MESSAGE_PROVIDER,
+        workspaceDir,
+        agentDir,
+        config: cfg,
+        prompt: turn.text,
+        transcriptPrompt: turn.text,
+        inputProvenance: { kind: "external_user", sourceChannel: AGENT_CONSULT_MESSAGE_PROVIDER },
+        provider,
+        model,
+        thinkLevel: agentRuntime.resolveThinkingDefault({ cfg, provider, model }),
+        verboseLevel: "off",
+        timeoutMs,
+        runId: `facetime:${call}:${turns}:${randomUUID()}`,
+        lane: `facetime:${call}`,
+        extraSystemPrompt,
+        senderId: params.senderId,
+        senderIsOwner: true,
+        toolsAllow: resolveRealtimeVoiceAgentConsultToolsAllow(params.config.realtime.toolPolicy),
+        abortSignal,
+        // Text is handed over as each stretch of it ends, so speech starts before the turn does.
+        blockReplyBreak: "text_end",
+        blockReplyChunking: { minChars: 24, maxChars: 320, breakPreference: "sentence" },
+        onBlockReply: (payload: ReplyPayload) => {
+          const text = visibleText(payload);
+          if (text) {
+            filter.push(text);
           }
-          filter.push(final.slice(at).trimStart());
+        },
+      });
+      const payloads: ReplyPayload[] = result.payloads ?? [];
+      const final = payloads.map(visibleText).filter(Boolean).join(" ");
+      // A failed model call comes back as an error payload, not as a rejection.
+      const failure = payloads.find((payload) => payload.isError);
+      if (failure && !final && spoken.length === 0) {
+        throw new Error(
+          typeof failure.text === "string" && failure.text.trim()
+            ? failure.text.trim().slice(0, 300)
+            : "the agent's turn ended with an error",
+        );
+      }
+      // The final reply repeats what the blocks delivered. Speak only what they did not.
+      const alreadySpoken = squash(spoken.join(""));
+      if (!alreadySpoken) {
+        filter.push(final);
+      } else if (squash(final).startsWith(alreadySpoken)) {
+        let consumed = 0;
+        let at = 0;
+        while (at < final.length && consumed < alreadySpoken.length) {
+          consumed += /\s/u.test(final[at] ?? "") ? 0 : 1;
+          at += 1;
         }
-        const hangup = filter.finish();
-        return {
-          text: spoken.join(" ").replace(/\s+/gu, " ").trim(),
-          hangup,
-          aborted: result.meta?.aborted === true,
-        };
-      },
-    );
+        filter.push(final.slice(at).trimStart());
+      }
+      const hangup = filter.finish();
+      return {
+        text: spoken.join(" ").replace(/\s+/gu, " ").trim(),
+        hangup,
+        aborted: result.meta?.aborted === true,
+      };
+    };
+    // A turn that stores nothing takes no hold on the session. The host runs such a turn
+    // outside the session's queue, where it would wait for a hold taken here to be released.
+    const work =
+      voiceAgent.history === "none"
+        ? runTurn(signal)
+        : agentRuntime.session.runWithWorkAdmission({ storePath, sessionKey, signal }, runTurn);
+    void work.catch(() => {});
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () =>
+        reject(
+          watchdog.aborted
+            ? new Error(`the agent did not answer within ${Math.round(timeoutMs / 1000)} seconds`)
+            : (signal.reason ?? new Error("the agent's turn was aborted")),
+        );
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+    try {
+      return await Promise.race([work, aborted]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
   };
 
   return { agentId, sessionKey, run };
