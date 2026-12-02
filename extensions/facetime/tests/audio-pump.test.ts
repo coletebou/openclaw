@@ -114,16 +114,61 @@ describe("FaceTime native audio bridge", () => {
     expect(processFor("sox")?.writes).toEqual([audio]);
     expect(processes[0]?.writes).toEqual([]);
     pump.finishOutputAudio();
+    // SoX holds the partial 8192-sample block and one full block behind it: silence
+    // completes the partial block and adds one more.
+    expect(processFor("sox")?.writes).toEqual([audio, Buffer.alloc(27_968)]);
     expect(pump.playedAudioFrames()).toBe(0);
-    expect(pump.queuedAudioFrames()).toBe(2_400);
+    expect(pump.queuedAudioFrames()).toBe(16_384);
     expectProgress(["greeting", 0]);
     await vi.advanceTimersByTimeAsync(199);
     expect(onPlaybackDrained).not.toHaveBeenCalled();
     expectProgress(["greeting", 99]);
+    // The caller has heard all of the speech; only the padding is still playing.
     await vi.advanceTimersByTimeAsync(1);
     expect(pump.playedAudioFrames()).toBe(2_400);
-    expect(pump.queuedAudioFrames()).toBe(0);
+    expect(pump.queuedAudioFrames()).toBe(13_984);
     expect(onPlaybackDrained).toHaveBeenCalledExactlyOnceWith();
+    expectProgress();
+  });
+
+  it("pads once per response, counting blocks from each new SoX process", async () => {
+    const { pump, spawn, processes } = createPump();
+    const soxProcesses = () =>
+      spawn.mock.calls.flatMap((call, index) =>
+        call[0].endsWith("sox") ? [processes[index]] : [],
+      );
+
+    pump.writeOutputAudio(Buffer.alloc(16_384, 1), { itemId: "whole-block" });
+    pump.finishOutputAudio();
+    pump.finishOutputAudio();
+    expect(soxProcesses()[0]?.writes).toEqual([Buffer.alloc(16_384, 1), Buffer.alloc(16_384)]);
+
+    pump.writeOutputAudio(Buffer.alloc(1_000, 2), { itemId: "cut-off" });
+    pump.clearOutputAudio();
+    pump.writeOutputAudio(Buffer.alloc(4_800, 3), { itemId: "after-barge-in" });
+    pump.finishOutputAudio();
+    expect(soxProcesses()[1]?.writes).toEqual([Buffer.alloc(4_800, 3), Buffer.alloc(27_968)]);
+  });
+
+  it("queues audio written during the padding after it, and reports a drained finish", async () => {
+    const onOutputAudio = vi.fn();
+    const { pump, onPlaybackDrained } = createPump({ onOutputAudio });
+    const startedAt = Date.now();
+    pump.writeOutputAudio(Buffer.alloc(4_800), { itemId: "first" });
+    pump.finishOutputAudio();
+    // Speech plays from +100 to +200 ms; its 13,984 frames of padding run to +782.67 ms.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onPlaybackDrained).toHaveBeenCalledOnce();
+    const next = Buffer.alloc(4_800, 7);
+    pump.writeOutputAudio(next, { itemId: "next" });
+    expect(onOutputAudio).toHaveBeenLastCalledWith(next, startedAt + 200 + 13_984 / 24);
+
+    // Finishing after the speech was already heard still flushes SoX and reports the drain.
+    await vi.advanceTimersByTimeAsync(600);
+    expect(pump.queuedAudioFrames()).toBe(0);
+    pump.finishOutputAudio();
+    expect(pump.queuedAudioFrames()).toBe(13_984);
+    expect(onPlaybackDrained).toHaveBeenCalledTimes(2);
     expectProgress();
   });
 
@@ -144,8 +189,11 @@ describe("FaceTime native audio bridge", () => {
     await vi.advanceTimersByTimeAsync(50);
     expectProgress();
 
+    // The next answer plays after the 607 ms of silence that flushed SoX.
     pump.writeOutputAudio(Buffer.alloc(4_800), { itemId: "next-answer" });
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(600);
+    expectProgress(["next-answer", 0]);
+    await vi.advanceTimersByTimeAsync(107);
     expectProgress(["next-answer", 100]);
     pump.finishOutputAudio();
     expectProgress();

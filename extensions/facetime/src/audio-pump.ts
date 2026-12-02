@@ -16,6 +16,13 @@ const OUTPUT_LATENCY_BUDGET_MS = 100;
 // The paired device renders 48 kHz float32 stereo. This gives Core Audio about
 // 21 ms of output buffering, enough to survive ordinary scheduler jitter.
 const SOX_COREAUDIO_BUFFER_BYTES = 8 * 1024;
+// SoX moves raw input through its chain in blocks of --buffer samples (341 ms
+// here) and keeps the last full block plus any partial one until more input
+// arrives. A response's last 0.4 to 0.7 s therefore sat in SoX until the next
+// response, and a barge-in kills SoX first, so most replies lost their ending.
+// Finishing a response writes silence that completes the partial block and adds
+// one more, which pushes all of the speech out (measured on the paired device).
+const SOX_INPUT_BLOCK_BYTES = SOX_COREAUDIO_BUFFER_BYTES * 2;
 const SOX_COMMAND =
   [
     process.env.HOME ? `${process.env.HOME}/.homebrew/bin/sox` : undefined,
@@ -61,6 +68,11 @@ class PlaybackClock {
   private playbackUntilMs = 0;
   private retiredFrames = 0;
   private items: Array<{ itemId?: string; frames: number }> = [];
+
+  /** When the last appended audio ends, before any padding is added after it. */
+  endsAtMs(): number {
+    return this.playbackUntilMs;
+  }
 
   /** Returns the wall-clock time at which the appended audio starts playing. */
   append(frames: number, itemId?: string): number {
@@ -115,10 +127,6 @@ class PlaybackClock {
 
   queuedFrames(): number {
     return Math.max(0, this.generatedFrames - this.playedFrames());
-  }
-
-  millisecondsUntilDrained(): number {
-    return Math.max(0, this.playbackUntilMs - Date.now());
   }
 
   reset(): void {
@@ -248,6 +256,10 @@ export function startFaceTimeAudioPump(params: {
   const playbackClock = new PlaybackClock();
   let drainTimer: NodeJS.Timeout | undefined;
   let outputProcess: ChildProcess;
+  // Bytes written to the current SoX process, to find its partial input block.
+  let outputBytesWritten = 0;
+  // Audio was written since the last padding, so SoX may still hold some of it.
+  let outputNeedsFlush = false;
   const captureProcess = spawnAudioProcess(
     { kind: "capture", command: params.captureBinary },
     childEnv,
@@ -284,6 +296,8 @@ export function startFaceTimeAudioPump(params: {
     // Playback stays out of the capture helper: an in-process AVAudioEngine can
     // rebind OpenClaw-Feed after FaceTime claims it and tear down the carrier.
     const proc = spawnAudioProcess({ kind: "playback" }, childEnv);
+    outputBytesWritten = 0;
+    outputNeedsFlush = false;
     const onError = (error: Error) => {
       if (!stopped && !mediaSuspended && proc === outputProcess) {
         reportFailure(error, false);
@@ -307,6 +321,24 @@ export function startFaceTimeAudioPump(params: {
   captureReady.start(10_000, () => {
     reportFailure(new Error("FaceTime process tap was not ready within 10 seconds"), true);
   });
+  const flushPartialInputBlock = () => {
+    if (!outputNeedsFlush || !outputProcess.stdin) {
+      return;
+    }
+    outputNeedsFlush = false;
+    const partialBytes = outputBytesWritten % SOX_INPUT_BLOCK_BYTES;
+    const padding = Buffer.alloc(
+      ((SOX_INPUT_BLOCK_BYTES - partialBytes) % SOX_INPUT_BLOCK_BYTES) + SOX_INPUT_BLOCK_BYTES,
+    );
+    try {
+      outputProcess.stdin.write(padding);
+      outputBytesWritten += padding.byteLength;
+      // Padding is real queued output: audio written after it starts after it.
+      playbackClock.append(padding.byteLength / 2);
+    } catch (error) {
+      reportFailure(error instanceof Error ? error : new Error(formatErrorMessage(error)), false);
+    }
+  };
   const clearPlayback = () => {
     if (stopped || mediaSuspended) {
       return;
@@ -414,6 +446,8 @@ export function startFaceTimeAudioPump(params: {
       try {
         cancelDrainTimer();
         outputProcess.stdin.write(audio);
+        outputBytesWritten += audio.byteLength;
+        outputNeedsFlush = true;
         // The clock must advance on every chunk, observed or not.
         const startsAtMs = playbackClock.append(audio.byteLength / 2, metadata?.itemId);
         params.onOutputAudio?.(audio, startsAtMs);
@@ -425,8 +459,17 @@ export function startFaceTimeAudioPump(params: {
       if (stopped || mediaSuspended) {
         return;
       }
-      if (playbackClock.queuedFrames() <= 0) {
+      // The caller has heard the response once its speech ends; the padding after it is silence.
+      const speechEndsAtMs = playbackClock.endsAtMs();
+      const speechQueued = playbackClock.queuedFrames() > 0;
+      flushPartialInputBlock();
+      if (!speechQueued) {
+        // Nothing of the response is left to hear. The caller finishes the turn itself
+        // when no audio is queued; padding is queued now, so report the drain here.
         playbackClock.retireItems();
+        if (playbackClock.queuedFrames() > 0) {
+          params.onPlaybackDrained?.();
+        }
         return;
       }
       cancelDrainTimer();
@@ -434,7 +477,7 @@ export function startFaceTimeAudioPump(params: {
         if (stopped || mediaSuspended) {
           return;
         }
-        const delayMs = Math.ceil(playbackClock.millisecondsUntilDrained());
+        const delayMs = Math.ceil(speechEndsAtMs - Date.now());
         if (delayMs > 0) {
           drainTimer = setTimeout(notifyWhenDrained, Math.max(1, delayMs));
           drainTimer.unref?.();
