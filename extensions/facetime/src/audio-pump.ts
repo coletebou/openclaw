@@ -69,11 +69,6 @@ class PlaybackClock {
   private retiredFrames = 0;
   private items: Array<{ itemId?: string; frames: number }> = [];
 
-  /** When the last appended audio ends, before any padding is added after it. */
-  endsAtMs(): number {
-    return this.playbackUntilMs;
-  }
-
   /** Returns the wall-clock time at which the appended audio starts playing. */
   append(frames: number, itemId?: string): number {
     const nowMs = Date.now();
@@ -260,6 +255,9 @@ export function startFaceTimeAudioPump(params: {
   let outputBytesWritten = 0;
   // Audio was written since the last padding, so SoX may still hold some of it.
   let outputNeedsFlush = false;
+  // When the last model audio ends for the caller. Padding never moves it, so a second
+  // finish of the same response still reports the drain when the speech ends.
+  let speechEndsAtMs = 0;
   const captureProcess = spawnAudioProcess(
     { kind: "capture", command: params.captureBinary },
     childEnv,
@@ -347,6 +345,7 @@ export function startFaceTimeAudioPump(params: {
     outputProcess = spawnOutput();
     cancelDrainTimer();
     playbackClock.reset();
+    speechEndsAtMs = 0;
     params.onOutputCleared?.();
     void terminateProcess(previous, "SIGKILL");
   };
@@ -360,6 +359,7 @@ export function startFaceTimeAudioPump(params: {
     routeReady.settle(new Error("FaceTime input route stopped before verification"));
     cancelDrainTimer();
     playbackClock.reset();
+    speechEndsAtMs = 0;
     params.onOutputCleared?.();
     try {
       captureProcess.stdin?.write(CAPTURE_CLOSE_SAFE_FRAME);
@@ -450,6 +450,7 @@ export function startFaceTimeAudioPump(params: {
         outputNeedsFlush = true;
         // The clock must advance on every chunk, observed or not.
         const startsAtMs = playbackClock.append(audio.byteLength / 2, metadata?.itemId);
+        speechEndsAtMs = startsAtMs + (audio.byteLength / 2 / FACETIME_AUDIO_SAMPLE_RATE_HZ) * 1000;
         params.onOutputAudio?.(audio, startsAtMs);
       } catch (error) {
         reportFailure(error instanceof Error ? error : new Error(formatErrorMessage(error)), false);
@@ -460,8 +461,7 @@ export function startFaceTimeAudioPump(params: {
         return;
       }
       // The caller has heard the response once its speech ends; the padding after it is silence.
-      const speechEndsAtMs = playbackClock.endsAtMs();
-      const speechQueued = playbackClock.queuedFrames() > 0;
+      const speechQueued = speechEndsAtMs > Date.now();
       flushPartialInputBlock();
       if (!speechQueued) {
         // Nothing of the response is left to hear. The caller finishes the turn itself
@@ -498,6 +498,7 @@ export function startFaceTimeAudioPump(params: {
         mediaSuspended = true;
         cancelDrainTimer();
         playbackClock.reset();
+        speechEndsAtMs = 0;
         params.onOutputCleared?.();
         await terminateProcess(outputProcess, "SIGKILL");
       }

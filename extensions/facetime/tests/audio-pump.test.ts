@@ -131,6 +131,30 @@ describe("FaceTime native audio bridge", () => {
     expectProgress();
   });
 
+  it("reports the drain when the speech ends even if the response is finished twice", async () => {
+    const { pump, onPlaybackDrained } = createPump();
+    pump.writeOutputAudio(Buffer.alloc(4_800), { itemId: "answer" });
+    // The provider's typed and untyped terminals both finish the same response.
+    pump.finishOutputAudio();
+    pump.finishOutputAudio();
+    await vi.advanceTimersByTimeAsync(199);
+    expect(onPlaybackDrained).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onPlaybackDrained).toHaveBeenCalledExactlyOnceWith();
+    // The padding is still playing, but the speech is over.
+    expect(pump.queuedAudioFrames()).toBe(13_984);
+  });
+
+  it("forgets cleared speech, so a later finish does not wait for it", async () => {
+    const { pump, onPlaybackDrained } = createPump();
+    pump.writeOutputAudio(Buffer.alloc(48_000), { itemId: "interrupted" });
+    pump.clearOutputAudio();
+    pump.finishOutputAudio();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(onPlaybackDrained).not.toHaveBeenCalled();
+    expect(pump.queuedAudioFrames()).toBe(0);
+  });
+
   it("pads once per response, counting blocks from each new SoX process", async () => {
     const { pump, spawn, processes } = createPump();
     const soxProcesses = () =>
