@@ -317,7 +317,11 @@ export async function startFaceTimeTalkDriver(params: {
     onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
     onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
-  trace.start({ heardMs: playback.playedMs, queuedMs: () => pump.queuedAudioFrames() / 24 });
+  trace.start({
+    heardMs: playback.playedMs,
+    queuedMs: () => pump.queuedAudioFrames() / 24,
+    queuedSpeechMs: () => pump.queuedSpeechFrames() / 24,
+  });
   const providerConnect = (async () => {
     let removeAbortListener: (() => void) | undefined;
     const interrupted = new Promise<never>((_resolve, reject) => {

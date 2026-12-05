@@ -48,6 +48,8 @@ type FaceTimeAudioPump = {
   clearOutputAudio(): void;
   playedAudioFrames(): number;
   queuedAudioFrames(): number;
+  /** Queued audio without the silence that flushes SoX after the last speech. */
+  queuedSpeechFrames(): number;
   suspendMedia(): Promise<void>;
   stop(): Promise<void>;
 };
@@ -258,6 +260,8 @@ export function startFaceTimeAudioPump(params: {
   // When the last model audio ends for the caller. Padding never moves it, so a second
   // finish of the same response still reports the drain when the speech ends.
   let speechEndsAtMs = 0;
+  // Silence queued since the last model audio. It plays last, so it is never speech still to hear.
+  let trailingPaddingFrames = 0;
   const captureProcess = spawnAudioProcess(
     { kind: "capture", command: params.captureBinary },
     childEnv,
@@ -333,6 +337,7 @@ export function startFaceTimeAudioPump(params: {
       outputBytesWritten += padding.byteLength;
       // Padding is real queued output: audio written after it starts after it.
       playbackClock.append(padding.byteLength / 2);
+      trailingPaddingFrames += padding.byteLength / 2;
     } catch (error) {
       reportFailure(error instanceof Error ? error : new Error(formatErrorMessage(error)), false);
     }
@@ -346,6 +351,7 @@ export function startFaceTimeAudioPump(params: {
     cancelDrainTimer();
     playbackClock.reset();
     speechEndsAtMs = 0;
+    trailingPaddingFrames = 0;
     params.onOutputCleared?.();
     void terminateProcess(previous, "SIGKILL");
   };
@@ -360,6 +366,7 @@ export function startFaceTimeAudioPump(params: {
     cancelDrainTimer();
     playbackClock.reset();
     speechEndsAtMs = 0;
+    trailingPaddingFrames = 0;
     params.onOutputCleared?.();
     try {
       captureProcess.stdin?.write(CAPTURE_CLOSE_SAFE_FRAME);
@@ -451,6 +458,7 @@ export function startFaceTimeAudioPump(params: {
         // The clock must advance on every chunk, observed or not.
         const startsAtMs = playbackClock.append(audio.byteLength / 2, metadata?.itemId);
         speechEndsAtMs = startsAtMs + (audio.byteLength / 2 / FACETIME_AUDIO_SAMPLE_RATE_HZ) * 1000;
+        trailingPaddingFrames = 0;
         params.onOutputAudio?.(audio, startsAtMs);
       } catch (error) {
         reportFailure(error instanceof Error ? error : new Error(formatErrorMessage(error)), false);
@@ -493,12 +501,15 @@ export function startFaceTimeAudioPump(params: {
     clearOutputAudio: clearPlayback,
     playedAudioFrames: () => Math.floor(playbackClock.playedFrames()),
     queuedAudioFrames: () => Math.ceil(playbackClock.queuedFrames()),
+    queuedSpeechFrames: () =>
+      Math.max(0, Math.ceil(playbackClock.queuedFrames()) - trailingPaddingFrames),
     async suspendMedia() {
       if (!stopped && !mediaSuspended) {
         mediaSuspended = true;
         cancelDrainTimer();
         playbackClock.reset();
         speechEndsAtMs = 0;
+        trailingPaddingFrames = 0;
         params.onOutputCleared?.();
         await terminateProcess(outputProcess, "SIGKILL");
       }

@@ -22,6 +22,7 @@ const audio = vi.hoisted(() => ({
   clearOutputAudio: vi.fn(),
   playedAudioFrames: vi.fn(() => 0),
   queuedAudioFrames: vi.fn(() => 0),
+  queuedSpeechFrames: vi.fn(() => 0),
   suspendMedia: vi.fn(async () => {}),
   stop: vi.fn(async () => {}),
 }));

@@ -583,7 +583,11 @@ export async function startFaceTimeChainedDriver(params: {
     onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
     onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
-  trace.start({ heardMs: () => replyHeardMs(), queuedMs: () => pump.queuedAudioFrames() / 24 });
+  trace.start({
+    heardMs: () => replyHeardMs(),
+    queuedMs: () => pump.queuedAudioFrames() / 24,
+    queuedSpeechMs: () => pump.queuedSpeechFrames() / 24,
+  });
 
   const stagesConnect = (async () => {
     let removeAbortListener: (() => void) | undefined;

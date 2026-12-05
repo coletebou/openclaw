@@ -119,6 +119,8 @@ describe("FaceTime native audio bridge", () => {
     expect(processFor("sox")?.writes).toEqual([audio, Buffer.alloc(27_968)]);
     expect(pump.playedAudioFrames()).toBe(0);
     expect(pump.queuedAudioFrames()).toBe(16_384);
+    // Of that, only the greeting is speech still to be heard.
+    expect(pump.queuedSpeechFrames()).toBe(2_400);
     expectProgress(["greeting", 0]);
     await vi.advanceTimersByTimeAsync(199);
     expect(onPlaybackDrained).not.toHaveBeenCalled();
@@ -127,6 +129,7 @@ describe("FaceTime native audio bridge", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(pump.playedAudioFrames()).toBe(2_400);
     expect(pump.queuedAudioFrames()).toBe(13_984);
+    expect(pump.queuedSpeechFrames()).toBe(0);
     expect(onPlaybackDrained).toHaveBeenCalledExactlyOnceWith();
     expectProgress();
   });
@@ -153,6 +156,7 @@ describe("FaceTime native audio bridge", () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect(onPlaybackDrained).not.toHaveBeenCalled();
     expect(pump.queuedAudioFrames()).toBe(0);
+    expect(pump.queuedSpeechFrames()).toBe(0);
   });
 
   it("pads once per response, counting blocks from each new SoX process", async () => {

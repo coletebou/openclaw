@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
     clearOutputAudio: vi.fn(),
     playedAudioFrames: vi.fn(() => 0),
     queuedAudioFrames: vi.fn(() => 0),
+    queuedSpeechFrames: vi.fn(() => 0),
     suspendMedia: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
   },
@@ -186,6 +187,7 @@ export function resetTalkDriverMocks() {
   mocks.pump.routeReady.mockResolvedValue();
   mocks.pump.suspendMedia.mockResolvedValue();
   mocks.pump.stop.mockResolvedValue();
+  mocks.pump.queuedSpeechFrames.mockReturnValue(0);
   mocks.pumpParams = undefined;
   mocks.sessionParams = undefined;
   mocks.bridge.bridge.supportsToolResultContinuation = false;

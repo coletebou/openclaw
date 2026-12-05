@@ -85,6 +85,28 @@ describe("FaceTime call trace", () => {
     ]);
   });
 
+  it("counts queued speech as dropped, not the silence queued after it", () => {
+    const info = vi.fn();
+    const trace = createFaceTimeCallTrace({
+      callUUID: "98A409DB-DF13-4FD0-9C40-DB707E977FA6",
+      logger: { info, warn: vi.fn(), error: vi.fn() },
+    });
+    trace.start({ heardMs: () => 900, queuedMs: () => 1_112, queuedSpeechMs: () => 600 });
+
+    trace.outputAudio(Buffer.alloc(960));
+    vi.advanceTimersByTime(1_000);
+    trace.speechEnded("model audio cleared");
+    trace.stop("call media stopped: closed");
+
+    expect(info.mock.calls.map(([line]) => String(line).replace(/^.*\+\d\.\d\ds /u, ""))).toEqual([
+      "call session started",
+      "model audio started",
+      "levels in=none out=-90.0/-90.0dBFS queued=1112ms",
+      "model audio cleared: 900ms heard, 600ms dropped",
+      "call media stopped: closed",
+    ]);
+  });
+
   it("shows an interruption: the caller's level, and what was heard and dropped", () => {
     const info = vi.fn();
     const trace = createFaceTimeCallTrace({

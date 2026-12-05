@@ -112,11 +112,13 @@ export function createFaceTimeCallTrace(params: {
   let stopped = false;
   let speaking = false;
   const tools = new Map<string, { name: string; calledAt: number }>();
-  let playback: { heardMs: () => number; queuedMs: () => number } | undefined;
+  let playback:
+    | { heardMs: () => number; queuedMs: () => number; queuedSpeechMs?: () => number }
+    | undefined;
   // What cutting the model off costs: how much of the response was heard, and how much
-  // queued speech is thrown away.
+  // queued speech is thrown away. The silence queued after the speech is not speech.
   const cutSpeech = () =>
-    `${Math.round(playback?.heardMs() ?? 0)}ms heard, ${Math.round(playback?.queuedMs() ?? 0)}ms dropped`;
+    `${Math.round(playback?.heardMs() ?? 0)}ms heard, ${Math.round((playback?.queuedSpeechMs ?? playback?.queuedMs)?.() ?? 0)}ms dropped`;
   const elapsed = () => `+${((Date.now() - startedAt) / 1000).toFixed(2)}s`;
   const recordLine = (text: string) => {
     if (!stopped) {
@@ -131,9 +133,14 @@ export function createFaceTimeCallTrace(params: {
     /**
      * Opens the call record and starts the once-a-second level lines. Called when the call's
      * audio exists. `heardMs` is how much of the current response the caller has heard,
-     * `queuedMs` how much model speech is queued behind it.
+     * `queuedMs` how much model audio is queued behind it, and `queuedSpeechMs` how much of
+     * that is speech when the queue can also hold silence.
      */
-    start: (source: { heardMs: () => number; queuedMs: () => number }) => {
+    start: (source: {
+      heardMs: () => number;
+      queuedMs: () => number;
+      queuedSpeechMs?: () => number;
+    }) => {
       playback = source;
       if (stopped || meter) {
         return;
