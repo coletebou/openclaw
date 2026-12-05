@@ -44,6 +44,15 @@
               "type": "object",
               "additionalProperties": true
             }
+          },
+          "interruption": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "holdMs": { "type": "integer", "minimum": 0, "maximum": 60000, "default": 0 },
+              "groupHoldMs": { "type": "integer", "minimum": 0, "maximum": 60000, "default": 1500 },
+              "words": { "type": "array", "items": { "type": "string" } }
+            }
           }
         }
       },
@@ -156,6 +165,21 @@
     "realtime.voice": { "label": "Realtime Voice", "advanced": true },
     "realtime.sessionKey": { "label": "Agent Session Key", "advanced": true },
     "realtime.toolPolicy": { "label": "Tool Policy", "advanced": true },
+    "realtime.interruption.holdMs": {
+      "label": "Interruption Hold (ms)",
+      "help": "How long a caller must speak before the agent stops talking. 0 stops it at the first sound. Setting anything under realtime.interruption moves interruptions from the voice provider to the plugin.",
+      "advanced": true
+    },
+    "realtime.interruption.groupHoldMs": {
+      "label": "Group Interruption Hold (ms)",
+      "help": "The hold once the agent has turned group mode on for a call with several people.",
+      "advanced": true
+    },
+    "realtime.interruption.words": {
+      "label": "Stop Words",
+      "help": "Words or phrases that stop the agent even when the sound that carried them was shorter than the hold. Unset: the agent's name, stop, wait, hold on.",
+      "advanced": true
+    },
     "vision.enabled": {
       "label": "See the Caller's Video",
       "help": "Captures the FaceTime call window about every two seconds and shows the agent one frame when it looks. Frames stay in memory and go only to the realtime voice provider. Needs the facetime-video-capture native helper.",

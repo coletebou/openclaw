@@ -73,6 +73,44 @@ function resolveMs(value: unknown, fallback: number, min: number, max: number, p
   return Math.round(value);
 }
 
+function resolveHoldMs(value: unknown, fallback: number, path: string) {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 60_000) {
+    throw new Error(`${path} must be a whole number of milliseconds from 0 to 60000`);
+  }
+  return value;
+}
+
+/**
+ * How hard the agent is to interrupt in realtime mode. Unset, the provider stops the agent at
+ * the first caller sound, as it always has, and none of this applies.
+ */
+function resolveInterruption(value: unknown) {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("realtime.interruption must be an object");
+  }
+  const raw = asRecord(value);
+  if (raw.words !== undefined && !Array.isArray(raw.words)) {
+    throw new Error("realtime.interruption.words must be a list of words or phrases");
+  }
+  return {
+    /** How long a caller must speak before the agent stops, on a call with one person. */
+    holdMs: resolveHoldMs(raw.holdMs, 0, "realtime.interruption.holdMs"),
+    /** The same, once the model has turned group mode on for the call. */
+    groupHoldMs: resolveHoldMs(raw.groupHoldMs, 1_500, "realtime.interruption.groupHoldMs"),
+    /**
+     * Words that stop the agent although the sound that carried them was shorter than the
+     * hold. Unset, they are the agent's name and "stop", "wait", "hold on".
+     */
+    words: raw.words === undefined ? undefined : normalizeTrimmedStringList(raw.words),
+  };
+}
+
 function resolveLevel(value: unknown, fallback: number) {
   if (value === undefined) {
     return fallback;
@@ -215,6 +253,7 @@ export function resolveFaceTimeConfig(input: unknown) {
       toolPolicy: resolveRealtimeVoiceAgentConsultToolPolicy(realtime.toolPolicy),
       instructions: normalizeOptionalString(realtime.instructions) ?? DEFAULT_INSTRUCTIONS,
       providers: resolveProviders(realtime.providers),
+      interruption: resolveInterruption(realtime.interruption),
     },
     voice: resolveVoice(raw.voice),
     // Both features change what leaves and enters the call, so they stay opt-in.

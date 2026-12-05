@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     sessionId: "facetime-consult-session",
   })),
   resolveAgentContext: vi.fn(),
+  resolveAgentIdentity: vi.fn<() => { name?: string } | undefined>(() => undefined),
   resolveDefaultAgentId: vi.fn((config: { agents?: { entries?: Record<string, unknown> } }) => {
     const agentIds = Object.keys(config.agents?.entries ?? {});
     return agentIds[0] ?? "main";
@@ -57,6 +58,7 @@ const mocks = vi.hoisted(() => ({
           clearAudio(): void;
         };
         instructions?: string;
+        interruptResponseOnInputAudio?: boolean;
         tools?: Array<{ name: string; description: string }>;
         onEvent(event: {
           direction: "client" | "server";
@@ -135,6 +137,7 @@ vi.mock("openclaw/plugin-sdk/realtime-bootstrap-context", () => ({
 }));
 
 vi.mock("openclaw/plugin-sdk/agent-runtime", () => ({
+  resolveAgentIdentity: mocks.resolveAgentIdentity,
   resolveDefaultAgentId: mocks.resolveDefaultAgentId,
 }));
 
@@ -188,6 +191,7 @@ export function resetTalkDriverMocks() {
   mocks.pump.suspendMedia.mockResolvedValue();
   mocks.pump.stop.mockResolvedValue();
   mocks.pump.queuedSpeechFrames.mockReturnValue(0);
+  mocks.resolveAgentIdentity.mockReturnValue(undefined);
   mocks.pumpParams = undefined;
   mocks.sessionParams = undefined;
   mocks.bridge.bridge.supportsToolResultContinuation = false;

@@ -41,6 +41,9 @@ openclaw gateway restart
   caller is hearing on the call's media clock.
 - `src/talk-voice.ts` owns the model's `facetime_voice` tool and the mid-call voice
   change, which hands the call to a second provider session in the new voice.
+- `src/talk-interruption.ts` owns interruptions when `realtime.interruption` is set:
+  the hold a caller must speak through, the stop words, and the model's
+  `facetime_group_mode` tool.
 - `src/video-capture.ts` owns the optional call-window capture child and its single
   in-memory frame; `src/talk-vision.ts` owns the model's `facetime_look` tool.
 - `src/avatar-feed.ts` owns the optional `/facetime/avatar` page and its view-only
@@ -60,6 +63,21 @@ invalid explicit values fail validation.
 `realtime.provider`, `realtime.model`, and `realtime.voice` are optional
 session overrides. Registered realtime providers own auto-selection,
 authentication, and their model and voice defaults.
+
+`realtime.interruption` is optional and changes nothing while it is unset: the voice
+provider then stops the agent at the first caller sound. Set (an empty object is
+enough), the plugin decides instead. A caller interrupts by speaking for longer than
+the hold: `holdMs` (default 0, so a call with one person behaves as before) or, once
+the agent has turned group mode on with its `facetime_group_mode` tool,
+`groupHoldMs` (default 1500). A shorter sound is ignored and the agent finishes its
+sentence, unless the caller's words contain one of `words` (default: the agent's
+name, "stop", "wait", "hold on"), which stop it as soon as they are transcribed.
+Group mode is per call and starts off; the agent turns it on when it learns that
+several people are on the call or is asked to. A reply to an ignored sound waits for
+the reply being heard to end, and only one reply waits at a time: later ones are
+dropped (`reply dropped: one already queued` in the timeline) until it has started.
+A short remark that stops the agent with a stop word is not answered by itself; the
+caller has the floor and what they say next is.
 
 `vision.enabled` and `avatar.enabled` default to `false`. Vision lets the agent look
 at the caller's FaceTime video on demand; it needs the `facetime-video-capture`

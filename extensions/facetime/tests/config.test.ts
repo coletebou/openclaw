@@ -26,6 +26,49 @@ describe("facetime config", () => {
     },
   );
 
+  it("leaves interruption to the provider unless realtime.interruption is set", () => {
+    const owner = { ownerHandles: ["omar@example.com"] };
+    expect(resolveFaceTimeConfig(owner).realtime.interruption).toBeUndefined();
+    expect(resolveFaceTimeConfig({ ...owner, realtime: {} }).realtime.interruption).toBeUndefined();
+    expect(
+      resolveFaceTimeConfig({ ...owner, realtime: { interruption: {} } }).realtime.interruption,
+    ).toEqual({ holdMs: 0, groupHoldMs: 1_500, words: undefined });
+    expect(
+      resolveFaceTimeConfig({
+        ...owner,
+        realtime: {
+          interruption: { holdMs: 250, groupHoldMs: 0, words: [" Lux ", "hold on", ""] },
+        },
+      }).realtime.interruption,
+    ).toEqual({ holdMs: 250, groupHoldMs: 0, words: ["Lux", "hold on"] });
+  });
+
+  it.each([
+    [
+      { holdMs: -1 },
+      "realtime.interruption.holdMs must be a whole number of milliseconds from 0 to 60000",
+    ],
+    [
+      { holdMs: 1.5 },
+      "realtime.interruption.holdMs must be a whole number of milliseconds from 0 to 60000",
+    ],
+    [
+      { groupHoldMs: "1500" },
+      "realtime.interruption.groupHoldMs must be a whole number of milliseconds from 0 to 60000",
+    ],
+    [
+      { groupHoldMs: 60_001 },
+      "realtime.interruption.groupHoldMs must be a whole number of milliseconds from 0 to 60000",
+    ],
+    [{ words: "stop" }, "realtime.interruption.words must be a list of words or phrases"],
+    [true, "realtime.interruption must be an object"],
+    [["stop"], "realtime.interruption must be an object"],
+  ])("rejects the interruption setting %j", (interruption, message) => {
+    expect(() =>
+      resolveFaceTimeConfig({ ownerHandles: ["omar@example.com"], realtime: { interruption } }),
+    ).toThrow(message);
+  });
+
   it("leaves vision and the avatar off unless each is enabled", () => {
     const defaults = resolveFaceTimeConfig({ ownerHandles: ["omar@example.com"] });
     expect(defaults.vision).toEqual({ enabled: false });

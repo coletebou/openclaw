@@ -22,6 +22,13 @@ export function createFaceTimeResponsePlayback(params: {
   remember: (input: TalkEventInput) => void;
   finishOutputAudio: (reason: string) => void;
   endTurn: (reason: string) => boolean;
+  /**
+   * The call decides its own interruptions (`realtime.interruption`). A reply that starts
+   * while a finished one is still playing then waits for it, however much is left, and only
+   * one reply waits at a time: the provider answers every sound that did not interrupt.
+   */
+  queueReplies?: boolean;
+  trace?: (detail: string) => void;
 }) {
   let mediaTimestampMs = 0;
   let response:
@@ -29,11 +36,15 @@ export function createFaceTimeResponsePlayback(params: {
         id?: string;
         startTimestampMs: number;
         playbackStartFrame: number;
+        /** It has speech, not only a tool call. */
+        hasAudio?: boolean;
         outcome?: RealtimeVoiceResponseOutcome;
       }
     | undefined;
   const settledResponseIds = new Set<string>();
   let suppressNextUnkeyedLegacyTerminal = false;
+  // A reply that is not played, because one already waits behind the reply being heard.
+  let dropped: { id?: string } | undefined;
 
   const playedMs = () =>
     response === undefined
@@ -78,13 +89,28 @@ export function createFaceTimeResponsePlayback(params: {
       response.id = responseId;
       return;
     }
+    if (dropped) {
+      if (dropped.id === responseId) {
+        return;
+      }
+      dropped = undefined;
+    }
     const pump = params.getPump();
     if (response) {
       const remainingMs = (pump?.queuedAudioFrames() ?? 0) / 24;
+      const finished = response.outcome?.status === "completed";
       if (
-        response.outcome?.status === "completed" &&
-        remainingMs <= FINISHED_RESPONSE_PLAY_OUT_MAX_MS
+        params.queueReplies &&
+        finished &&
+        response.hasAudio &&
+        (pump?.playedAudioFrames() ?? 0) < response.playbackStartFrame
       ) {
+        // The current reply has speech that has not begun to play: it is the one waiting.
+        dropped = { id: responseId };
+        params.trace?.("reply dropped: one already queued");
+        return;
+      }
+      if (finished && (params.queueReplies || remainingMs <= FINISHED_RESPONSE_PLAY_OUT_MAX_MS)) {
         // The new response's audio queues behind what is left of this one.
         mediaTimestampMs = Math.max(
           mediaTimestampMs,
@@ -110,6 +136,14 @@ export function createFaceTimeResponsePlayback(params: {
   };
   const finish = (outcome: RealtimeVoiceResponseOutcome, typed: boolean) => {
     if (outcome.responseId && settledResponseIds.has(outcome.responseId)) {
+      return;
+    }
+    if (dropped && dropped.id === outcome.responseId) {
+      dropped = undefined;
+      rememberSettledResponse(outcome.responseId);
+      if (!outcome.responseId && typed) {
+        suppressNextUnkeyedLegacyTerminal = true;
+      }
       return;
     }
     if (outcome.responseId && response?.id && outcome.responseId !== response.id) {
@@ -146,13 +180,25 @@ export function createFaceTimeResponsePlayback(params: {
   return {
     playedMs,
     reset,
+    /** Also forgets a reply that is not being played: its provider session is gone. */
+    resetSession() {
+      reset();
+      dropped = undefined;
+    },
+    /** A response has started and has not yet been heard out, cut off or failed. */
+    active: () => response !== undefined,
+    /** Audio arriving now belongs to a reply that is not played. */
+    dropping: () => dropped !== undefined,
     start,
     finish,
     finishDrained,
-    /** Begins a response for audio that arrived before the provider announced one. */
+    /** Audio of the current response arrived, perhaps before the provider announced one. */
     startIfIdle() {
       if (!response) {
         start();
+      }
+      if (response) {
+        response.hasAudio = true;
       }
     },
     /** Moves the call's media clock on by the caller audio just heard. */

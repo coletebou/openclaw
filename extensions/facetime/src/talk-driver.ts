@@ -1,3 +1,4 @@
+import { resolveAgentIdentity } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -26,6 +27,7 @@ import {
   agentIdFromSessionKey,
   buildRealtimeInstructions,
   faceTimeCallTools,
+  FACETIME_GROUP_MODE_TOOL_NAME,
   FACETIME_LOOK_TOOL_NAME,
   FACETIME_VOICE_TOOL_NAME,
   INPUT_AUDIO_STATUS_INTERVAL_MS,
@@ -34,6 +36,10 @@ import {
   REALTIME_READY_TIMEOUT_MS,
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
+import {
+  createFaceTimeInterruption,
+  FACETIME_INTERRUPTION_STOP_WORDS,
+} from "./talk-interruption.js";
 import { createFaceTimeResponsePlayback } from "./talk-response-playback.js";
 import { createFaceTimeVision } from "./talk-vision.js";
 import {
@@ -164,6 +170,7 @@ export async function startFaceTimeTalkDriver(params: {
     trace.stop(`call media stopped: ${reason}`);
     initialGreeting.cancel();
     providerReady = false;
+    interruption?.reset();
     mediaSuspensionError ??= new Error(`FaceTime model media suspended: ${reason}`);
     mediaSuspendedDeferred.reject(mediaSuspensionError);
     interruptProviderConnect?.();
@@ -188,7 +195,7 @@ export async function startFaceTimeTalkDriver(params: {
           `[facetime] native media suspension failed: ${formatErrorMessage(error)}`,
         );
       }
-      playback.reset();
+      playback.resetSession();
       finishOutputAudio(reason);
       await visionStopped;
       // After the helper has closed its movie, so the manifest describes finished files.
@@ -231,13 +238,34 @@ export async function startFaceTimeTalkDriver(params: {
     remember,
     finishOutputAudio,
     endTurn,
+    queueReplies: params.config.realtime.interruption !== undefined,
+    trace: (detail) => trace.event(detail),
   });
+  // Set, the call decides when a caller interrupts the agent; unset, the provider does.
+  const interruptionConfig = params.config.realtime.interruption;
+  const interruption = interruptionConfig
+    ? createFaceTimeInterruption({
+        holdMs: interruptionConfig.holdMs,
+        groupHoldMs: interruptionConfig.groupHoldMs,
+        words: interruptionConfig.words ?? [
+          resolveAgentIdentity(params.fullConfig, consultAgentId)?.name?.trim() || "lux",
+          ...FACETIME_INTERRUPTION_STOP_WORDS,
+        ],
+        logger: params.logger,
+        getBridge: () => bridge,
+        agentSpeaking: () => playback.active() || (pump?.queuedSpeechFrames() ?? 0) > 0,
+        ensureTurn,
+        remember,
+        trace: (detail) => trace.event(detail),
+      })
+    : undefined;
   const resetProviderContinuity = () => {
     modelMediaGeneration += 1;
     consultController.abortForClose();
+    interruption?.reset();
     trace.speechEnded("provider continuity reset");
     pump?.clearOutputAudio();
-    playback.reset();
+    playback.resetSession();
     finishOutputAudio("continuity-reset");
     endTurn("continuity-reset");
   };
@@ -377,6 +405,7 @@ export async function startFaceTimeTalkDriver(params: {
         avatar: params.avatar !== undefined,
         // A model that cannot call tools, such as GPT-Live, could never use the voice tool.
         voice: catalog.voices.length > 0 && resolved.capabilities?.supportsToolCalls !== false,
+        groupMode: interruption !== undefined && resolved.capabilities?.supportsToolCalls !== false,
       };
       // A voice change opens a second provider session and retires the first, so a session's
       // callbacks act only while it is the one the call speaks through. Until it is adopted, a
@@ -408,6 +437,8 @@ export async function startFaceTimeTalkDriver(params: {
             handover: handoverVoice ? { voice: handoverVoice, history: transcript } : undefined,
           }),
           autoRespondToAudio: true,
+          // The provider would stop the agent at the first caller sound; the call decides instead.
+          ...(interruption ? { interruptResponseOnInputAudio: false } : {}),
           triggerGreetingOnReady: false,
           initialGreetingInstructions: initialGreeting.instructions,
           markStrategy: "ack-immediately",
@@ -415,7 +446,7 @@ export async function startFaceTimeTalkDriver(params: {
           audioSink: {
             isOpen: live,
             sendAudio(audio, metadata) {
-              if (!live()) {
+              if (!live() || playback.dropping()) {
                 return;
               }
               const turnId = ensureTurn();
@@ -474,6 +505,9 @@ export async function startFaceTimeTalkDriver(params: {
             if (final) {
               trace.said(role, text);
               appendTranscript({ role, text });
+              if (role === "user") {
+                interruption?.callerSaid(text);
+              }
             }
           },
           onEvent(event) {
@@ -482,6 +516,9 @@ export async function startFaceTimeTalkDriver(params: {
             }
             trace.providerEvent(event);
             params.avatar?.providerEvent(event.type);
+            if (event.direction === "server") {
+              interruption?.providerEvent(event.type);
+            }
             if (!(event.direction === "client" && event.type === "input_audio_buffer.append")) {
               remember({
                 type: "health.changed",
@@ -518,6 +555,8 @@ export async function startFaceTimeTalkDriver(params: {
               await vision.handleLook(event);
             } else if (voiceSwitch && event.name === FACETIME_VOICE_TOOL_NAME) {
               await voiceSwitch.handleTool(event);
+            } else if (interruption && event.name === FACETIME_GROUP_MODE_TOOL_NAME) {
+              await interruption.handleGroupModeTool(event);
             } else {
               await consultController.handleToolCall(event);
             }

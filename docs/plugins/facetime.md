@@ -170,6 +170,49 @@ This works when the realtime provider lists voices for the selected model; it ne
 no setting. The [call timeline](#call-timeline-and-records) records each change as
 `voice changed: <old> -> <new>`.
 
+### Make the agent harder to interrupt
+
+By default the realtime provider stops the agent the moment it hears the caller: any sound
+cuts the reply off. That suits a call with one person. On a call with several people a cough,
+a "thanks" or two people talking to each other keeps cutting the agent off. Set
+`realtime.interruption` to have the plugin decide instead:
+
+```json5
+{
+  plugins: {
+    entries: {
+      facetime: {
+        config: {
+          realtime: {
+            interruption: { holdMs: 0, groupHoldMs: 1500 },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+- `holdMs` (default 0) is how long a caller must speak before the agent stops. At 0 the first
+  sound stops it, as before.
+- `groupHoldMs` (default 1500) replaces `holdMs` once group mode is on. Group mode is per call
+  and starts off. The agent turns it on with its `facetime_group_mode` tool when it learns that
+  more than one person is on the call, or when a caller asks for it, and off again when asked.
+- `words` are words or phrases that stop the agent even in a sound shorter than the hold. They
+  act when the caller's words have been transcribed, a moment after the sound ends. The default
+  is the agent's name, "stop", "wait" and "hold on".
+
+A sound shorter than the hold does not stop the agent. The provider may still answer it; that
+reply waits for the one being heard to end. Only one reply waits at a time, and further ones
+are not played. A short remark that stops the agent with one of `words` is not answered by
+itself: the caller has the floor, and what they say next is answered.
+
+The [call timeline](#call-timeline-and-records) records `group mode on` and `off`,
+`interruption after <hold>ms of caller speech`,
+`interruption ignored: <n>ms of caller sound, under <hold>ms`, `interruption by a stop word`
+and `reply dropped: one already queued`. With `realtime.interruption` unset none of this
+applies. It has no effect in chained mode, which has `voice.bargeIn`.
+
 ### Let the agent itself answer (chained mode)
 
 By default one realtime voice model hears you and speaks, and consults your agent when a

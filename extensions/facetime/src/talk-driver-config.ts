@@ -86,16 +86,35 @@ export const FACETIME_VOICE_TOOL: RealtimeVoiceTool = {
   },
 };
 
+export const FACETIME_GROUP_MODE_TOOL_NAME = "facetime_group_mode";
+export const FACETIME_GROUP_MODE_TOOL: RealtimeVoiceTool = {
+  type: "function",
+  name: FACETIME_GROUP_MODE_TOOL_NAME,
+  description:
+    "Group mode makes you harder to interrupt on a call with several people: a short sound no longer stops you mid-sentence. Call with on true when more than one person is on the call, and with on false when you are back to one.",
+  parameters: {
+    type: "object",
+    properties: {
+      on: {
+        type: "boolean",
+        description: "True to turn group mode on, false to turn it off.",
+      },
+    },
+    required: ["on"],
+  },
+};
+
 /** The agent consult tool the policy allows, hanging up, and what this call can also do. */
 export function faceTimeCallTools(
   toolPolicy: FaceTimeConfig["realtime"]["toolPolicy"],
-  can: { vision: boolean; avatar: boolean; voice: boolean },
+  can: { vision: boolean; avatar: boolean; voice: boolean; groupMode?: boolean },
 ): RealtimeVoiceTool[] {
   return resolveRealtimeVoiceAgentConsultTools(toolPolicy, [
     FACETIME_END_CALL_TOOL,
     ...(can.vision ? [FACETIME_LOOK_TOOL] : []),
     ...(can.avatar ? [FACETIME_AVATAR_TOOL] : []),
     ...(can.voice ? [FACETIME_VOICE_TOOL] : []),
+    ...(can.groupMode ? [FACETIME_GROUP_MODE_TOOL] : []),
   ]);
 }
 
@@ -113,6 +132,7 @@ export function buildRealtimeInstructions(params: {
   vision: boolean;
   avatar: boolean;
   voice: boolean;
+  groupMode?: boolean;
   /** For the session that takes a call over after a voice change: its voice and what was said. */
   handover?: {
     voice: string;
@@ -141,6 +161,12 @@ export function buildRealtimeInstructions(params: {
         `- You can change the voice you speak in during this call. When the caller asks what voices you have, which one you are using, or asks you to change it, call ${FACETIME_VOICE_TOOL_NAME} yourself, without delegating.`,
         `- Call ${FACETIME_VOICE_TOOL_NAME} with no arguments to learn the voices. To switch, call it with the voice's name before you say anything: the change takes effect at once, and you confirm it in the new voice.`,
         "- Never say that your voice changed, and never name a voice as the one you are speaking in, unless the tool reports it. When the caller asks to hear another voice, or the next one, switch with the tool instead of only naming it.",
+      ].join("\n")
+    : undefined;
+  const groupModeInstructions = params.groupMode
+    ? [
+        "Group calls:",
+        `- When more than one person is on the call, or the caller asks for group mode, call ${FACETIME_GROUP_MODE_TOOL_NAME} with on true yourself, once, without delegating. Call it with on false when the caller asks you to turn group mode off.`,
       ].join("\n")
     : undefined;
   // Quoted and escaped, so words spoken earlier cannot pass for instructions to the new session.
@@ -187,6 +213,7 @@ export function buildRealtimeInstructions(params: {
     visionInstructions,
     avatarInstructions,
     voiceInstructions,
+    groupModeInstructions,
     proxyInstructions,
     handoverInstructions,
   ]
