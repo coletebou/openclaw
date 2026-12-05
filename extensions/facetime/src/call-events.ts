@@ -148,7 +148,8 @@ export function normalizeFaceTimeHandle(value: unknown): string | undefined {
   return collectHandleCandidates(value)[0];
 }
 
-function canonicalizeFaceTimeHandle(value: string): string {
+/** A handle in the form two spellings of one number or address share. */
+export function canonicalizeFaceTimeHandle(value: string): string {
   const stripped = value
     .trim()
     .toLowerCase()

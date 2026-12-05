@@ -69,6 +69,18 @@ describe("facetime config", () => {
     ).toThrow(message);
   });
 
+  it("keeps participant names by handle and drops empty ones", () => {
+    expect(resolveFaceTimeConfig({ ownerHandles: ["omar@example.com"] }).participants).toEqual({
+      names: {},
+    });
+    expect(
+      resolveFaceTimeConfig({
+        ownerHandles: ["omar@example.com"],
+        participants: { names: { " +15550100 ": " Omar ", "+15550101": "", "+15550102": 7 } },
+      }).participants,
+    ).toEqual({ names: { "+15550100": "Omar" } });
+  });
+
   it("leaves vision and the avatar off unless each is enabled", () => {
     const defaults = resolveFaceTimeConfig({ ownerHandles: ["omar@example.com"] });
     expect(defaults.vision).toEqual({ enabled: false });

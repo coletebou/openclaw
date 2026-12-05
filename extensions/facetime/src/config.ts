@@ -224,6 +224,19 @@ function resolveVoice(value: unknown) {
   };
 }
 
+/** Names for the people on a call, keyed by FaceTime handle. */
+function resolveParticipantNames(value: unknown): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const [handle, name] of Object.entries(asRecord(value))) {
+    const key = normalizeOptionalString(handle);
+    const label = normalizeOptionalString(name);
+    if (key && label) {
+      names[key] = label.slice(0, 80);
+    }
+  }
+  return names;
+}
+
 function resolveProviders(value: unknown): Record<string, Record<string, unknown>> {
   const raw = asRecord(value);
   const providers: Record<string, Record<string, unknown>> = {};
@@ -256,6 +269,9 @@ export function resolveFaceTimeConfig(input: unknown) {
       interruption: resolveInterruption(realtime.interruption),
     },
     voice: resolveVoice(raw.voice),
+    // What to call each person on a call. Without an entry, a participant goes by the name
+    // in this Mac's Contacts, or by the last digits of the number.
+    participants: { names: resolveParticipantNames(asRecord(raw.participants).names) },
     // Both features change what leaves and enters the call, so they stay opt-in.
     vision: { enabled: asBoolean(asRecord(raw.vision).enabled) ?? false },
     avatar: { enabled: asBoolean(asRecord(raw.avatar).enabled) ?? false },

@@ -42,6 +42,10 @@ export function createFaceTimeCallEventHandler(params: {
   outboundCarrierPeers: ReadonlyMap<number, FaceTimeHelperPeer>;
   cancelPendingDial: (pending: PendingFaceTimeDial) => Promise<void>;
 }) {
+  const participantSettings = {
+    ownerHandles: params.config.ownerHandles,
+    participantNames: params.config.participants.names,
+  };
   const eventIdentities = (event: FaceTimeCallStatusEvent): string[] =>
     [
       event.data.call_uuid,
@@ -147,6 +151,7 @@ export function createFaceTimeCallEventHandler(params: {
       owner,
       handle: normalizeFaceTimeHandle(event.data.handle),
       peer,
+      ...participantSettings,
     });
     updateCallStatus(call, event);
     params.calls.create(call);
@@ -211,6 +216,7 @@ export function createFaceTimeCallEventHandler(params: {
         owner,
         handle: normalizeFaceTimeHandle(event.data.handle),
         peer,
+        ...participantSettings,
       });
       params.calls.create(call);
       retainAliases(call, event);
@@ -298,6 +304,7 @@ export function createFaceTimeCallEventHandler(params: {
             owner,
             handle: normalizeFaceTimeHandle(event.data.handle),
             peer,
+            ...participantSettings,
           });
           updateCallStatus(ringingCall, event);
           params.calls.create(ringingCall);

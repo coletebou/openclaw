@@ -3,6 +3,7 @@ import { resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "openclaw/plugin-sdk/realtime-voice";
+import { FACETIME_GROUP_TURN_NOTE } from "./call-participants.js";
 import type { FaceTimeConfig } from "./config.js";
 import { AGENT_CONSULT_MESSAGE_PROVIDER, agentIdFromSessionKey } from "./talk-driver-config.js";
 
@@ -14,6 +15,7 @@ const SILENT_REPLIES = new Set(["NO_REPLY", "HEARTBEAT_OK"]);
 const CHAINED_SYSTEM_PROMPT = [
   "You are on a live, private one-to-one FaceTime audio call with your authenticated owner, the user described by your workspace context. Do not ask them to confirm who they are.",
   "Their words reach you as speech-to-text, so read past small transcription slips. Your reply is converted to speech and played to them.",
+  FACETIME_GROUP_TURN_NOTE,
   "Write the way you would speak: short plain sentences, no markdown, lists, emoji, code or links read out. Say numbers and times the way a person would. Lead with the answer.",
   "Use your normal tools, memory and workspace when the request needs them. Do not call a text-to-speech tool or attach audio: the call speaks your text.",
   `When the caller clearly asks to hang up or end the call, say a short goodbye and end your reply with ${FACETIME_HANGUP_MARKER}.`,

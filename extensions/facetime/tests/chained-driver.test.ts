@@ -72,6 +72,10 @@ vi.mock("../src/chained-agent.js", () => ({
   })),
 }));
 
+import {
+  createFaceTimeParticipantTracker,
+  normalizeFaceTimeParticipants,
+} from "../src/call-participants.js";
 import { startFaceTimeChainedDriver } from "../src/chained-driver.js";
 import { resolveFaceTimeConfig } from "../src/config.js";
 import { pcm, silence, speech, wait } from "./chained-voice.test-support.js";
@@ -420,6 +424,61 @@ describe("FaceTime chained driver", () => {
     expect(mocks.agentRun.mock.calls[0]?.[0].text).toBe("Play some music.");
     await driver.close();
     expect(mocks.stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("tells the agent who spoke once a second person has joined the call", async () => {
+    const participants = createFaceTimeParticipantTracker({
+      ownerHandles: ["caller@example.com"],
+      names: { "caller@example.com": "Omar" },
+    });
+    const report = (...people: Array<[id: string, handle: string, audioPriority: number]>) =>
+      participants.observe(
+        normalizeFaceTimeParticipants({
+          participants: people.map(([id, handle, audio_priority]) => ({
+            id,
+            handle,
+            audio_priority,
+          })),
+        })!,
+      );
+    report(["1", "caller@example.com", 0]);
+    const driver = await startFaceTimeChainedDriver(
+      startParams(
+        { stt: { provider: "deepgram", providers: { deepgram: { apiKey: "key" } } } },
+        { participants },
+      ),
+    );
+    await driver.readyForAudio();
+    driver.activate();
+
+    mocks.streamParams?.onTranscript("What time is it?");
+    await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledOnce());
+    // One other person on the call: the turn is sent as it was said.
+    expect(mocks.agentRun.mock.calls[0]?.[0].text).toBe("What time is it?");
+    const replyHeard = async (replies: number) => {
+      await vi.waitFor(() => expect(mocks.pump.finishOutputAudio).toHaveBeenCalledTimes(replies));
+      mocks.pumpParams?.onPlaybackDrained();
+    };
+    await replyHeard(1);
+
+    report(["1", "caller@example.com", 0], ["2", "+15550142", 9]);
+    mocks.streamParams?.onSpeechStart?.();
+    await wait(30);
+    mocks.streamParams?.onTranscript("And in Tokyo?");
+    await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledTimes(2));
+    expect(mocks.agentRun.mock.calls[1]?.[0].text).toBe("[caller ending 0142] And in Tokyo?");
+    await replyHeard(2);
+
+    report(["1", "caller@example.com", 0], ["2", "+15550142", 0]);
+    // A turn also counts the quarter second before it, so the last speaker has to be quiet first.
+    await wait(400);
+    report(["1", "caller@example.com", 9], ["2", "+15550142", 0]);
+    mocks.streamParams?.onSpeechStart?.();
+    await wait(30);
+    mocks.streamParams?.onTranscript("Thanks.");
+    await vi.waitFor(() => expect(mocks.agentRun).toHaveBeenCalledTimes(3));
+    expect(mocks.agentRun.mock.calls[2]?.[0].text).toBe("[Omar] Thanks.");
+    await driver.close();
   });
 
   it("hears nothing until the call is active and nothing after it closes", async () => {

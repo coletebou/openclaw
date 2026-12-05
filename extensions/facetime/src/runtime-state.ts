@@ -1,5 +1,10 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { FaceTimeCallStatusEvent, AuthenticatedFaceTimeOwner } from "./call-events.js";
+import {
+  createFaceTimeParticipantTracker,
+  normalizeFaceTimeParticipants,
+  type FaceTimeParticipantTracker,
+} from "./call-participants.js";
 import type { HelperActionResult } from "./helper-results.js";
 import type { FaceTimeHelperPeer } from "./helper-rpc.js";
 import type { FaceTimeHelperSupervisorStatus } from "./helper-supervisor.js";
@@ -18,6 +23,8 @@ function normalizeCallIdentity(value: string): string {
 
 export class ActiveFaceTimeCall {
   readonly lifecycleAbort = new AbortController();
+  /** Who is on the call and who has been speaking, from the native helper's reports. */
+  readonly participants: FaceTimeParticipantTracker;
   readonly aliases = new Set<string>();
   generation = 1;
   phase: FaceTimeCallPhase;
@@ -72,7 +79,13 @@ export class ActiveFaceTimeCall {
     owner: AuthenticatedFaceTimeOwner;
     handle?: string;
     peer?: FaceTimeHelperPeer;
+    ownerHandles?: readonly string[];
+    participantNames?: Readonly<Record<string, string>>;
   }) {
+    this.participants = createFaceTimeParticipantTracker({
+      ownerHandles: params.ownerHandles ?? [params.owner.senderId],
+      names: params.participantNames,
+    });
     this.phase = params.phase;
     this.carrierMode = params.phase === "ringing" ? "ringing" : "muted";
     this.aliases.add(normalizeCallIdentity(params.callUUID));
@@ -307,6 +320,10 @@ export type FaceTimeRuntimeStatus = {
 
 export function updateCallStatus(call: ActiveFaceTimeCall, event: FaceTimeCallStatusEvent): void {
   call.callStatus = event.data.call_status;
+  const participants = normalizeFaceTimeParticipants(event.data);
+  if (participants) {
+    call.participants.observe(participants);
+  }
   call.isSendingAudio = event.data.is_sending_audio ?? call.isSendingAudio;
   call.isSendingTransmission = event.data.is_sending_transmission ?? call.isSendingTransmission;
   call.isUplinkMuted = event.data.is_uplink_muted ?? call.isUplinkMuted;

@@ -10,6 +10,7 @@ import {
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { startFaceTimeAudioPump } from "./audio-pump.js";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
+import { labelFaceTimeCallerTurn, type FaceTimeParticipantTracker } from "./call-participants.js";
 import { createFaceTimeCallTrace, toBoth } from "./call-trace.js";
 import { createCallerNoiseGate } from "./caller-noise-gate.js";
 import { createFaceTimeChainedAgent } from "./chained-agent.js";
@@ -60,6 +61,8 @@ export async function startFaceTimeChainedDriver(params: {
   logger: RuntimeLogger;
   callUUID: string;
   senderId: string;
+  /** Who is on the call, when the native helper reports it. Names the speaker of each turn. */
+  participants?: FaceTimeParticipantTracker;
   captureBinary: string;
   /** Present when vision is enabled. This mode has no model to show the video to. */
   videoCaptureBinary?: string;
@@ -377,11 +380,24 @@ export async function startFaceTimeChainedDriver(params: {
     }
   };
 
+  let callerSpeechStartedAt = 0;
   const heardTurn = (rawText: string, endedAt: number, sttMs: number) => {
-    const text = rawText.replace(/\s+/gu, " ").trim();
-    if (!live() || !activated || !text) {
+    const heard = rawText.replace(/\s+/gu, " ").trim();
+    if (!live() || !activated || !heard) {
       return;
     }
+    // Without a start for this turn, look at its last few seconds.
+    const startedAtMs =
+      callerSpeechStartedAt > 0 && callerSpeechStartedAt < endedAt
+        ? callerSpeechStartedAt
+        : endedAt - 3_000;
+    callerSpeechStartedAt = 0;
+    const { text } = labelFaceTimeCallerTurn({
+      participants: params.participants,
+      text: heard,
+      startedAtMs,
+      endedAtMs: endedAt,
+    });
     clearTimeout(greetingTimer);
     const turnId = ensureTurn();
     remember({ type: "transcript.done", turnId, payload: { role: "user", text }, final: true });
@@ -400,6 +416,7 @@ export async function startFaceTimeChainedDriver(params: {
     if (!live() || !activated) {
       return;
     }
+    callerSpeechStartedAt ||= Date.now();
     params.avatar?.providerEvent("input_audio_buffer.speech_started");
     if (!voice.bargeIn) {
       return;

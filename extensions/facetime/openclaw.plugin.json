@@ -24,6 +24,16 @@
         "items": { "type": "string" },
         "default": []
       },
+      "participants": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "names": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      },
       "realtime": {
         "type": "object",
         "additionalProperties": false,
@@ -159,6 +169,11 @@
     "ownerHandles": {
       "label": "Owner FaceTime Handles",
       "help": "Only these handles may place or receive bridged calls. Every listed handle receives authenticated owner privileges."
+    },
+    "participants.names": {
+      "label": "Participant Names",
+      "help": "What to call each person on a call, by FaceTime handle. A name here wins over the Contacts name. Naming someone does not let them place or receive calls; only ownerHandles does.",
+      "advanced": true
     },
     "realtime.provider": { "label": "Realtime Provider", "advanced": true },
     "realtime.model": { "label": "Realtime Model", "advanced": true },

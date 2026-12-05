@@ -117,6 +117,39 @@ describe("FaceTime runtime call sequencing", () => {
     await runtime.stop();
   });
 
+  it("gives the call's voice the people the native helper reports on it", async () => {
+    const talk = createTalkDriver({});
+    mocks.startTalk.mockResolvedValueOnce(talk);
+    const runtime = await createRuntime();
+    const owner = { id: "1", handle: "owner@example.com", name: "Omar", audio_priority: 0 };
+    await mocks.helperParams?.onMessage(incomingCall(1, { participants: [owner] }));
+    const participants = mocks.startTalk.mock.calls[0]?.[0].participants;
+    expect(participants.known()).toBe(true);
+    expect(participants.isGroup()).toBe(false);
+
+    await mocks.helperParams?.onMessage({
+      event: "ft-conversation-participants",
+      data: {
+        call_uuid: "call-1",
+        participants: [owner, { id: "2", handle: "+15550142", audio_priority: 6 }],
+      },
+    });
+    expect(participants.isGroup()).toBe(true);
+    expect(participants.joined().map(participants.label)).toEqual(["Omar", "caller ending 0142"]);
+    expect(participants.isOwner(participants.joined()[0])).toBe(true);
+    // A report for a call this runtime does not hold changes nothing and raises nothing.
+    await mocks.helperParams?.onMessage({
+      event: "ft-conversation-participants",
+      data: { call_uuid: "another-call", participants: [] },
+    });
+    expect(participants.isGroup()).toBe(true);
+    // The next status event without the second person makes it one-to-one again.
+    await mocks.helperParams?.onMessage(incomingCall(1, { participants: [owner] }));
+    expect(participants.isGroup()).toBe(false);
+    expect(talk.close).not.toHaveBeenCalled();
+    await runtime.stop();
+  });
+
   it("targets the replacement outbound carrier while preserving the call lifecycle identity", async () => {
     let releaseReadiness = () => {};
     const talk = createTalkDriver({

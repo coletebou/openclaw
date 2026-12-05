@@ -323,6 +323,7 @@ export function createFaceTimeCallControl(params: {
           logger: params.logger,
           callUUID,
           senderId: call.senderId,
+          participants: call.participants,
           captureBinary: params.captureBinary,
           videoCaptureBinary: params.videoCaptureBinary,
           avatar: params.avatar,

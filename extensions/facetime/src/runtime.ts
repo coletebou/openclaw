@@ -5,6 +5,7 @@ import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-ru
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import { normalizeFaceTimeCallEvent } from "./call-events.js";
+import { normalizeFaceTimeParticipantsEvent } from "./call-participants.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig, type FaceTimeConfig } from "./config.js";
 import { installFaceTimeDriver } from "./driver-setup.js";
 import { resolveFaceTimeHelperEndpoint } from "./helper-endpoint.js";
@@ -291,6 +292,12 @@ export async function createFaceTimeRuntime(params: {
           outboundCallPending.proxyIdentifier = outboundIdentity.data.proxy_identifier;
         }
         return observePendingOperation(persistOutboundCallPending());
+      }
+      const participants = normalizeFaceTimeParticipantsEvent(message);
+      if (participants) {
+        // Arrives several times a second while people talk; it changes no call state.
+        calls.get(participants.callUUID)?.participants.observe(participants.snapshot);
+        return undefined;
       }
       const event = normalizeFaceTimeCallEvent(message);
       if (event) {
