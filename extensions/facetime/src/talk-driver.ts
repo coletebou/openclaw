@@ -565,7 +565,7 @@ export async function startFaceTimeTalkDriver(params: {
             }
           },
           onError(error) {
-            if (stopped || mediaSuspended) {
+            if (stopped || mediaSuspended || (mine() && floor.replyRefused(error))) {
               return;
             }
             if (mine()) {

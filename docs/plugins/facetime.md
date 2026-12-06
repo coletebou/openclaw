@@ -211,8 +211,10 @@ itself: the caller has the floor, and what they say next is answered.
 
 The [call timeline](#call-timeline-and-records) records `group mode on` and `off`,
 `interruption after <hold>ms of caller speech`,
-`interruption ignored: <n>ms of caller sound, under <hold>ms`, `interruption by a stop word`
-and `reply dropped: one already queued`. With `realtime.interruption` unset none of this
+`interruption ignored: <n>ms of caller sound, under <hold>ms`, `interruption by a stop word`,
+`reply dropped: one already queued` and `reply not started: the agent was still answering`
+(an ignored sound ended while the agent's reply was still being generated, so the provider
+made no reply to it). With `realtime.interruption` unset none of this
 applies. It has no effect in chained mode, which has `voice.bargeIn`.
 
 ### Know who is speaking on a group call

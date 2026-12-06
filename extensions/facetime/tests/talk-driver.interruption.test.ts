@@ -24,7 +24,9 @@ const callWith = (interruption?: Record<string, unknown>) =>
 const timeline = () =>
   info.mock.calls
     .map(([line]) => String(line).replace(/^\[facetime\] trace \S+ \+\d+\.\d\ds /u, ""))
-    .filter((line) => /^(?:interruption|group mode|reply dropped|model finished)/u.test(line));
+    .filter((line) =>
+      /^(?:interruption|group mode|reply dropped|reply not started|model finished)/u.test(line),
+    );
 const server = (type: string, responseId?: string) =>
   mocks.sessionParams?.onEvent({
     direction: "server",
@@ -211,6 +213,41 @@ describe("FaceTime talk driver interruption", () => {
     callerSaid(said);
 
     expect(mocks.bridge.handleBargeIn).not.toHaveBeenCalled();
+  });
+
+  it("does not report a failure when the provider will not answer an ignored sound", async () => {
+    const refused = new Error(
+      "Conversation already has an active response in progress: resp_1. Wait until the response is finished before creating a new one.",
+    );
+    await start({});
+    await groupMode(true);
+    agentSpeaks();
+    callerStarts();
+    await vi.advanceTimersByTimeAsync(400);
+    callerStops();
+    logger.warn.mockClear();
+    mocks.sessionParams?.onError?.(refused);
+
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(timeline()).toEqual([
+      "group mode on",
+      "interruption ignored: 400ms of caller sound, under 1500ms",
+      "reply not started: the agent was still answering",
+    ]);
+    // Any other provider error is still one.
+    mocks.sessionParams?.onError?.(new Error("server had an error"));
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      "[facetime] realtime bridge failed: server had an error",
+    );
+    await driver?.close();
+    vi.useRealTimers();
+
+    // Without the interruption block the provider owns interruptions, and the refusal is news.
+    resetTalkDriverMocks();
+    logger.warn.mockClear();
+    await start();
+    mocks.sessionParams?.onError?.(refused);
+    expect(logger.warn).toHaveBeenCalledOnce();
   });
 
   it("does not take a stop word in the caller's own turn for an interruption", async () => {

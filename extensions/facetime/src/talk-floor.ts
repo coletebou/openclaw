@@ -16,6 +16,9 @@ import {
   FACETIME_PARTICIPANTS_TOOL_NAME,
 } from "./talk-participants.js";
 
+// How OpenAI's realtime API refuses to start a reply while another is being generated.
+const REPLY_REFUSED_ERROR_PREFIX = "Conversation already has an active response in progress:";
+
 /**
  * Who has the floor on a call: when a caller's sound stops the agent, whether the call is a
  * group call, and who spoke each caller turn. The two parts are optional and independent
@@ -90,6 +93,18 @@ export function createFaceTimeCallFloor(params: {
     nameSpeaker: (text: string) => people?.callerSaid(text) ?? text,
     /** The caller's finished words, as said: a stop word in them can end the agent's speech. */
     callerSaid: (text: string) => interruption?.callerSaid(text),
+    /**
+     * The provider would not start a reply because the agent's was still being generated: a
+     * caller sound that did not interrupt it ended meanwhile. Seen on a live session, where the
+     * provider sends it as an error. It is what a held-off interruption asks for, not a failure.
+     */
+    replyRefused(error: Error): boolean {
+      if (!interruption || !error.message.startsWith(REPLY_REFUSED_ERROR_PREFIX)) {
+        return false;
+      }
+      trace("reply not started: the agent was still answering");
+      return true;
+    },
     /** Answers a tool of the floor's own. False when the tool is someone else's. */
     async handleTool(event: RealtimeVoiceToolCallEvent): Promise<boolean> {
       if (interruption && event.name === FACETIME_GROUP_MODE_TOOL_NAME) {
