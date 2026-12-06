@@ -114,7 +114,8 @@ export function createFaceTimeParticipantTracker(params: {
   names?: Readonly<Record<string, string>>;
   now?: () => number;
 }) {
-  const now = params.now ?? Date.now;
+  // Looked up on each call, so a clock replaced after the call began is the one read.
+  const now = params.now ?? (() => Date.now());
   const owners = new Set(params.ownerHandles.map(canonicalizeFaceTimeHandle).filter(Boolean));
   const configuredNames = new Map(
     Object.entries(params.names ?? {})

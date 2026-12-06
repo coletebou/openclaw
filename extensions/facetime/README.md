@@ -44,6 +44,10 @@ openclaw gateway restart
 - `src/talk-interruption.ts` owns interruptions when `realtime.interruption` is set:
   the hold a caller must speak through, the stop words, and the model's
   `facetime_group_mode` tool.
+- `src/call-participants.ts` keeps the people the native helper reports on a call and
+  picks the speaker of a caller turn from their audio priority;
+  `src/talk-participants.ts` is the realtime voice mode's use of it, and
+  `src/talk-floor.ts` joins it to interruptions, so a group call turns group mode on.
 - `src/video-capture.ts` owns the optional call-window capture child and its single
   in-memory frame; `src/talk-vision.ts` owns the model's `facetime_look` tool.
 - `src/avatar-feed.ts` owns the optional `/facetime/avatar` page and its view-only
@@ -72,12 +76,27 @@ the agent has turned group mode on with its `facetime_group_mode` tool,
 `groupHoldMs` (default 1500). A shorter sound is ignored and the agent finishes its
 sentence, unless the caller's words contain one of `words` (default: the agent's
 name, "stop", "wait", "hold on"), which stop it as soon as they are transcribed.
-Group mode is per call and starts off; the agent turns it on when it learns that
-several people are on the call or is asked to. A reply to an ignored sound waits for
+Group mode is per call and starts off. The call turns it on by itself when the
+native helper reports more than one other person, and off when one is left; the
+agent turns it on with its tool when it learns that several people share one phone,
+or is asked to. A reply to an ignored sound waits for
 the reply being heard to end, and only one reply waits at a time: later ones are
 dropped (`reply dropped: one already queued` in the timeline) until it has started.
 A short remark that stops the agent with a stop word is not answered by itself; the
 caller has the floor and what they say next is.
+
+A native helper that reports participants gives each call a list of the people on
+it. On a call with more than one other person the plugin names the speaker of each
+caller turn: the participant whose device reported the highest audio priority while
+the turn was spoken, when that lead is clear. Chained mode sends the agent
+`[Name] words`; realtime mode writes the same into the call's transcript, gives it
+to the agent a consult asks, and offers the model a `facetime_participants` tool
+(who is on the call, who the owner is, who spoke last). A name comes from
+`participants.names` (handle to name), then from the Mac's Contacts when the
+FaceTime app may already read them, then from the end of the handle ("caller ending
+0142"); a whole handle never reaches the model, and the Gateway log gets counts
+only. People who share one phone are one participant. With a helper that does not
+report participants none of this is active.
 
 `vision.enabled` and `avatar.enabled` default to `false`. Vision lets the agent look
 at the caller's FaceTime video on demand; it needs the `facetime-video-capture`

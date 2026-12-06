@@ -42,7 +42,8 @@ export function createFaceTimeTalkParticipants(params: {
   onGroup: (group: boolean) => void;
   now?: () => number;
 }) {
-  const now = params.now ?? Date.now;
+  // Looked up on each call, so a clock replaced after the call began is the one read.
+  const now = params.now ?? (() => Date.now());
   const tracker = params.participants;
   let group = false;
   let speechStartedAt: number | undefined;

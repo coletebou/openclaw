@@ -179,6 +179,8 @@ export function createFaceTimeCallTrace(params: {
       meter.unref();
     },
     event: write,
+    /** A line for the call record alone. Like what was said, it may name people. */
+    record: recordLine,
     inputAudio: (pcm: Buffer) => {
       measure(input, pcm);
       recording?.callerAudio(pcm);

@@ -12,6 +12,10 @@ import {
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import type { FaceTimeConfig } from "./config.js";
+import {
+  FACETIME_PARTICIPANTS_TOOL,
+  FACETIME_PARTICIPANTS_TOOL_NAME,
+} from "./talk-participants.js";
 
 export const CONSULT_SYSTEM_PROMPT = [
   "You are the configured OpenClaw agent receiving a delegated request from an authenticated owner in a private 1:1 FaceTime call.",
@@ -107,7 +111,13 @@ export const FACETIME_GROUP_MODE_TOOL: RealtimeVoiceTool = {
 /** The agent consult tool the policy allows, hanging up, and what this call can also do. */
 export function faceTimeCallTools(
   toolPolicy: FaceTimeConfig["realtime"]["toolPolicy"],
-  can: { vision: boolean; avatar: boolean; voice: boolean; groupMode?: boolean },
+  can: {
+    vision: boolean;
+    avatar: boolean;
+    voice: boolean;
+    groupMode?: boolean;
+    participants?: boolean;
+  },
 ): RealtimeVoiceTool[] {
   return resolveRealtimeVoiceAgentConsultTools(toolPolicy, [
     FACETIME_END_CALL_TOOL,
@@ -115,6 +125,7 @@ export function faceTimeCallTools(
     ...(can.avatar ? [FACETIME_AVATAR_TOOL] : []),
     ...(can.voice ? [FACETIME_VOICE_TOOL] : []),
     ...(can.groupMode ? [FACETIME_GROUP_MODE_TOOL] : []),
+    ...(can.participants ? [FACETIME_PARTICIPANTS_TOOL] : []),
   ]);
 }
 
@@ -133,6 +144,8 @@ export function buildRealtimeInstructions(params: {
   avatar: boolean;
   voice: boolean;
   groupMode?: boolean;
+  /** The call knows who is on it, so it finds a group call by itself and can name speakers. */
+  participants?: boolean;
   /** For the session that takes a call over after a voice change: its voice and what was said. */
   handover?: {
     voice: string;
@@ -166,7 +179,16 @@ export function buildRealtimeInstructions(params: {
   const groupModeInstructions = params.groupMode
     ? [
         "Group calls:",
-        `- When more than one person is on the call, or the caller asks for group mode, call ${FACETIME_GROUP_MODE_TOOL_NAME} with on true yourself, once, without delegating. Call it with on false when the caller asks you to turn group mode off.`,
+        params.participants
+          ? `- The call turns group mode on by itself when more than one other person joins. When several people share one phone, or the caller asks for group mode, call ${FACETIME_GROUP_MODE_TOOL_NAME} with on true yourself, once, without delegating. Call it with on false when the caller asks you to turn group mode off.`
+          : `- When more than one person is on the call, or the caller asks for group mode, call ${FACETIME_GROUP_MODE_TOOL_NAME} with on true yourself, once, without delegating. Call it with on false when the caller asks you to turn group mode off.`,
+      ].join("\n")
+    : undefined;
+  const participantsInstructions = params.participants
+    ? [
+        "People on the call:",
+        `- More than one person can join this call. When you hear a voice that is not your owner's, or someone asks who is on the call, call ${FACETIME_PARTICIPANTS_TOOL_NAME} yourself, without delegating: it lists who is on the call, which of them is your owner, and who spoke last.`,
+        "- On a call with several people, answer the person who spoke and use their name. Do not call someone by your owner's name unless the tool says it is them.",
       ].join("\n")
     : undefined;
   // Quoted and escaped, so words spoken earlier cannot pass for instructions to the new session.
@@ -214,6 +236,7 @@ export function buildRealtimeInstructions(params: {
     avatarInstructions,
     voiceInstructions,
     groupModeInstructions,
+    participantsInstructions,
     proxyInstructions,
     handoverInstructions,
   ]

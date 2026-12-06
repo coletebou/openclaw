@@ -196,8 +196,10 @@ a "thanks" or two people talking to each other keeps cutting the agent off. Set
 - `holdMs` (default 0) is how long a caller must speak before the agent stops. At 0 the first
   sound stops it, as before.
 - `groupHoldMs` (default 1500) replaces `holdMs` once group mode is on. Group mode is per call
-  and starts off. The agent turns it on with its `facetime_group_mode` tool when it learns that
-  more than one person is on the call, or when a caller asks for it, and off again when asked.
+  and starts off. With a native companion that reports the people on a call, the call turns it
+  on by itself when more than one other person has joined and off when one is left. The agent
+  also turns it on with its `facetime_group_mode` tool when it learns that several people share
+  one phone, or when a caller asks for it, and off again when asked.
 - `words` are words or phrases that stop the agent even in a sound shorter than the hold. They
   act when the caller's words have been transcribed, a moment after the sound ends. The default
   is the agent's name, "stop", "wait" and "hold on".
@@ -212,6 +214,44 @@ The [call timeline](#call-timeline-and-records) records `group mode on` and `off
 `interruption ignored: <n>ms of caller sound, under <hold>ms`, `interruption by a stop word`
 and `reply dropped: one already queued`. With `realtime.interruption` unset none of this
 applies. It has no effect in chained mode, which has `voice.bargeIn`.
+
+### Know who is speaking on a group call
+
+A native companion that reports the people on a call lets the plugin tell them apart. This
+needs no setting. On a call with more than one other person:
+
+- Each caller turn is given to the agent with its speaker's name in square brackets, such as
+  `[Ada] what time is it`. Chained mode sends that as the turn. Realtime mode writes it to the
+  call's transcript, passes it to the agent a consult asks, and offers the voice model a
+  `facetime_participants` tool that lists who is on the call, which of them is the owner, and
+  who spoke last.
+- The speaker is the person whose device reported the most voice activity while the turn was
+  spoken. When two people talk at once and neither clearly leads, the turn has no name.
+- People who share one phone count as one person.
+
+Names come from `participants.names`, then from the Mac's Contacts when the FaceTime app
+already has access to them, and otherwise from the end of the handle ("caller ending 0142").
+A whole phone number or email address is never given to the model, and the Gateway log
+records only how many people are on a call.
+
+```json5
+{
+  plugins: {
+    entries: {
+      facetime: {
+        config: {
+          participants: {
+            names: { "+15555550142": "Ada", "sam@example.com": "Sam" },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+A named speaker has the same access to the agent as the owner: the name tells the agent who
+is asking, and does not limit what a guest may ask for.
 
 ### Let the agent itself answer (chained mode)
 

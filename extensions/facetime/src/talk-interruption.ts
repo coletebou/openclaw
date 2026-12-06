@@ -33,8 +33,9 @@ function wordMatcher(words: readonly string[]): (text: string) => boolean {
  * for the hold time, or has said one of the stop words. A cough or a "thanks" is shorter than
  * the hold, so the agent finishes its sentence.
  *
- * Group mode is per call and starts off. The model turns it on with its tool when it learns
- * that several people are on the call; the hold is then `groupHoldMs` instead of `holdMs`.
+ * Group mode is per call and starts off; in it the hold is `groupHoldMs` instead of `holdMs`.
+ * The call turns it on when the native helper reports more than one other person, and the
+ * model turns it on with its tool when it learns that several people share one phone.
  */
 export function createFaceTimeInterruption(params: {
   holdMs: number;
@@ -49,7 +50,10 @@ export function createFaceTimeInterruption(params: {
   trace: (detail: string) => void;
 }) {
   const saysStopWord = wordMatcher(params.words);
-  let groupMode = false;
+  // Asked for through the model's tool, or seen in the call's own list of participants.
+  let groupAsked = false;
+  let groupDetected = false;
+  const groupMode = () => groupAsked || groupDetected;
   // The caller sound under way: when it began, and the timer that ends its hold.
   let sound: { startedAt: number; holdMs: number; timer: NodeJS.Timeout } | undefined;
   // The caller's latest sound ended inside its hold while the agent spoke. Its words are
@@ -76,7 +80,7 @@ export function createFaceTimeInterruption(params: {
     providerEvent(type: string) {
       if (type === "input_audio_buffer.speech_started") {
         endSound();
-        const holdMs = groupMode ? params.groupHoldMs : params.holdMs;
+        const holdMs = groupMode() ? params.groupHoldMs : params.holdMs;
         if (holdMs <= 0) {
           // No hold: every caller sound interrupts, as the provider's own interruption does.
           interrupt();
@@ -119,6 +123,16 @@ export function createFaceTimeInterruption(params: {
       endSound();
       soundIgnored = false;
     },
+    /** The call's participants say that it is a group call, or that it no longer is. */
+    setGroupDetected(detected: boolean) {
+      if (groupDetected === detected) {
+        return;
+      }
+      groupDetected = detected;
+      params.trace(
+        `group mode ${groupMode() ? "on" : "off"}: ${detected ? "more than one other person is on the call" : "one other person is left on the call"}`,
+      );
+    },
     /** The model's group mode tool. Answered here, without the agent. */
     async handleGroupModeTool(event: RealtimeVoiceToolCallEvent) {
       const callId = event.callId || event.itemId;
@@ -133,11 +147,17 @@ export function createFaceTimeInterruption(params: {
       const asked = (event.args as { on?: unknown } | undefined)?.on;
       let result: Record<string, unknown>;
       if (typeof asked === "boolean") {
-        groupMode = asked;
-        params.trace(`group mode ${groupMode ? "on" : "off"}`);
-        result = { ok: true, groupMode };
+        groupAsked = asked;
+        params.trace(`group mode ${groupMode() ? "on" : "off"}`);
+        result = {
+          ok: true,
+          groupMode: groupMode(),
+          ...(groupDetected && !asked
+            ? { note: "More than one other person is on the call, so group mode stays on." }
+            : {}),
+        };
       } else {
-        result = { ok: false, error: "on must be true or false", groupMode };
+        result = { ok: false, error: "on must be true or false", groupMode: groupMode() };
       }
       try {
         await params.getBridge()?.submitToolResult(callId, result);
