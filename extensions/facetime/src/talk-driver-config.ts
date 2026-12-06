@@ -4,6 +4,7 @@ import {
   buildRealtimeVoiceAgentConsultPolicyInstructions,
   getRealtimeVoiceProvider,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  recordRealtimeVoiceTranscript,
   resolveConfiguredRealtimeVoiceProviderAsync,
   resolveRealtimeVoiceAgentConsultTools,
   type RealtimeVoiceTool,
@@ -30,7 +31,21 @@ export const CONSULT_SYSTEM_PROMPT = [
 export const INPUT_AUDIO_STATUS_INTERVAL_MS = 1_000;
 export const REALTIME_READY_TIMEOUT_MS = 15_000;
 export const MAX_TRANSCRIPT_ENTRY_CHARS = 2_000;
-export const MAX_TRANSCRIPT_CHARS = 12_000;
+const MAX_TRANSCRIPT_CHARS = 12_000;
+
+/** Adds what was just said to the call's transcript, kept to a size a consult can carry. */
+export function appendFaceTimeTranscript(
+  transcript: RealtimeVoiceTranscriptEntry[],
+  role: RealtimeVoiceTranscriptEntry["role"],
+  text: string,
+) {
+  recordRealtimeVoiceTranscript(transcript, role, text.slice(0, MAX_TRANSCRIPT_ENTRY_CHARS), 40);
+  while (
+    transcript.reduce((total, current) => total + current.text.length, 0) > MAX_TRANSCRIPT_CHARS
+  ) {
+    transcript.shift();
+  }
+}
 export const AGENT_CONSULT_MESSAGE_PROVIDER = "voice";
 export const FACETIME_END_CALL_TOOL_NAME = "facetime_end_call";
 export const FACETIME_END_CALL_TOOL: RealtimeVoiceTool = {
@@ -143,6 +158,8 @@ export function buildRealtimeInstructions(params: {
   vision: boolean;
   avatar: boolean;
   voice: boolean;
+  /** Voices a text-to-speech provider speaks for the model, among those the voice tool lists. */
+  characterVoices?: readonly string[];
   groupMode?: boolean;
   /** The call knows who is on it, so it finds a group call by itself and can name speakers. */
   participants?: boolean;
@@ -174,6 +191,11 @@ export function buildRealtimeInstructions(params: {
         `- You can change the voice you speak in during this call. When the caller asks what voices you have, which one you are using, or asks you to change it, call ${FACETIME_VOICE_TOOL_NAME} yourself, without delegating.`,
         `- Call ${FACETIME_VOICE_TOOL_NAME} with no arguments to learn the voices. To switch, call it with the voice's name before you say anything: the change takes effect at once, and you confirm it in the new voice.`,
         "- Never say that your voice changed, and never name a voice as the one you are speaking in, unless the tool reports it. When the caller asks to hear another voice, or the next one, switch with the tool instead of only naming it.",
+        ...(params.characterVoices?.length
+          ? [
+              `- These voices are characters: ${params.characterVoices.join(", ")}. Switch to one the same way. While you speak as a character another voice reads your words aloud, so say everything in plain words: the caller does not hear your own tone, laughter or sound effects.`,
+            ]
+          : []),
       ].join("\n")
     : undefined;
   const groupModeInstructions = params.groupMode

@@ -8,8 +8,8 @@ import {
   createRealtimeVoiceBridgeSession,
   createTalkSessionController,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-  recordRealtimeVoiceTranscript,
   recordTalkObservabilityEvent,
+  type RealtimeVoiceAudioChunkMetadata,
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceTranscriptEntry,
   type TalkEventInput,
@@ -23,16 +23,16 @@ import { createCallerNoiseGate } from "./caller-noise-gate.js";
 import type { FaceTimeConfig } from "./config.js";
 import { createFaceTimeInitialGreeting } from "./initial-greeting.js";
 import { resolveFaceTimeCallRecordsDir } from "./plugin-paths.js";
+import { createFaceTimeCharacterVoices } from "./talk-character.js";
 import { createFaceTimeConsultController } from "./talk-consult-controller.js";
 import {
   agentIdFromSessionKey,
+  appendFaceTimeTranscript,
   buildRealtimeInstructions,
   faceTimeCallTools,
   FACETIME_LOOK_TOOL_NAME,
   FACETIME_VOICE_TOOL_NAME,
   INPUT_AUDIO_STATUS_INTERVAL_MS,
-  MAX_TRANSCRIPT_CHARS,
-  MAX_TRANSCRIPT_ENTRY_CHARS,
   REALTIME_READY_TIMEOUT_MS,
   resolveFaceTimeRealtimeProvider,
 } from "./talk-driver-config.js";
@@ -87,19 +87,6 @@ export async function startFaceTimeTalkDriver(params: {
     { onEvent: recordTalkObservabilityEvent },
   );
   const transcript: RealtimeVoiceTranscriptEntry[] = [];
-  const appendTranscript = (entry: Pick<RealtimeVoiceTranscriptEntry, "role" | "text">) => {
-    recordRealtimeVoiceTranscript(
-      transcript,
-      entry.role,
-      entry.text.slice(0, MAX_TRANSCRIPT_ENTRY_CHARS),
-      40,
-    );
-    while (
-      transcript.reduce((total, current) => total + current.text.length, 0) > MAX_TRANSCRIPT_CHARS
-    ) {
-      transcript.shift();
-    }
-  };
   let stopped = false;
   let mediaSuspended = false;
   let bridge: RealtimeVoiceBridgeSession | undefined;
@@ -230,15 +217,39 @@ export async function startFaceTimeTalkDriver(params: {
     talk.finishOutputAudio({ payload: { reason } });
   };
   const endTurn = (reason: string) => talk.endTurn({ payload: { reason } }).ok;
-  const playback = createFaceTimeResponsePlayback({
-    getPump: () => pump,
-    getBridge: () => bridge,
-    speechEnded: (reason) => trace.speechEnded(reason),
-    remember,
-    finishOutputAudio,
-    endTurn,
-    queueReplies: params.config.realtime.interruption !== undefined,
+  const queueReplies = params.config.realtime.interruption !== undefined;
+  /** Puts the agent's speech into the call: the model's own audio, or a character's. */
+  const hear = (audio: Buffer, metadata?: RealtimeVoiceAudioChunkMetadata) => {
+    if (stopped || mediaSuspended) {
+      return;
+    }
+    const turnId = ensureTurn();
+    playback.startIfIdle();
+    trace.outputAudio(audio);
+    talk.startOutputAudio({ turnId, payload: { callUUID: params.callUUID } });
+    remember({ type: "output.audio.delta", turnId, payload: { byteLength: audio.byteLength } });
+    pump?.writeOutputAudio(audio, metadata);
+  };
+  // The call's response playback, which a character voice speaks through when one is on.
+  const playback = createFaceTimeCharacterVoices({
+    voices: params.config.realtime.characterVoices,
+    runtime: params.runtime,
+    fullConfig: params.fullConfig,
+    logger: params.logger,
+    write: hear,
+    queuedMs: () => (pump?.queuedAudioFrames() ?? 0) / 24,
+    queueReplies,
     trace: (detail) => trace.event(detail),
+    playback: createFaceTimeResponsePlayback({
+      getPump: () => pump,
+      getBridge: () => bridge,
+      speechEnded: (reason) => trace.speechEnded(reason),
+      remember,
+      finishOutputAudio,
+      endTurn,
+      queueReplies,
+      trace: (detail) => trace.event(detail),
+    }),
   });
   const floor = createFaceTimeCallFloor({
     interruption: params.config.realtime.interruption,
@@ -400,6 +411,7 @@ export async function startFaceTimeTalkDriver(params: {
         avatar: params.avatar !== undefined,
         // A model that cannot call tools, such as GPT-Live, could never use the voice tool.
         voice: catalog.voices.length > 0 && resolved.capabilities?.supportsToolCalls !== false,
+        characterVoices: playback.characters.names,
         ...floor.tools(resolved.capabilities?.supportsToolCalls !== false),
       };
       // A voice change opens a second provider session and retires the first, so a session's
@@ -441,19 +453,9 @@ export async function startFaceTimeTalkDriver(params: {
           audioSink: {
             isOpen: live,
             sendAudio(audio, metadata) {
-              if (!live() || playback.dropping()) {
-                return;
+              if (live() && !playback.dropping()) {
+                hear(audio, metadata);
               }
-              const turnId = ensureTurn();
-              playback.startIfIdle();
-              trace.outputAudio(audio);
-              talk.startOutputAudio({ turnId, payload: { callUUID: params.callUUID } });
-              remember({
-                type: "output.audio.delta",
-                turnId,
-                payload: { byteLength: audio.byteLength },
-              });
-              pump?.writeOutputAudio(audio, metadata);
             },
             getPlaybackState: () => pump.getPlaybackState(),
             clearAudio() {
@@ -469,6 +471,9 @@ export async function startFaceTimeTalkDriver(params: {
           onTranscript(role, text, final) {
             if (!live()) {
               return;
+            }
+            if (role === "assistant") {
+              playback.said(text, final);
             }
             const turnId = ensureTurn();
             remember({
@@ -502,7 +507,7 @@ export async function startFaceTimeTalkDriver(params: {
               // record and for the agent that a consult asks.
               const said = role === "user" ? floor.nameSpeaker(text) : text;
               trace.said(role, said);
-              appendTranscript({ role, text: said });
+              appendFaceTimeTranscript(transcript, role, said);
               if (role === "user") {
                 floor.callerSaid(text);
               }
@@ -605,6 +610,7 @@ export async function startFaceTimeTalkDriver(params: {
       if (can.voice) {
         voiceSwitch = createFaceTimeVoice({
           ...catalog,
+          characters: playback.characters,
           logger: params.logger,
           getBridge: () => bridge,
           ensureTurn,

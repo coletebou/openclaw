@@ -41,6 +41,9 @@ openclaw gateway restart
   caller is hearing on the call's media clock.
 - `src/talk-voice.ts` owns the model's `facetime_voice` tool and the mid-call voice
   change, which hands the call to a second provider session in the new voice.
+- `src/talk-character.ts` owns character voices (`realtime.characterVoices`). It wraps
+  the response playback: while a character is on it drops the model's audio and speaks
+  the model's words through a text-to-speech provider, one reply after another.
 - `src/talk-interruption.ts` owns interruptions when `realtime.interruption` is set:
   the hold a caller must speak through, the stop words, and the model's
   `facetime_group_mode` tool.
@@ -67,6 +70,10 @@ invalid explicit values fail validation.
 `realtime.provider`, `realtime.model`, and `realtime.voice` are optional
 session overrides. Registered realtime providers own auto-selection,
 authentication, and their model and voice defaults.
+
+`realtime.characterVoices` is optional: text-to-speech settings by name, each a voice
+the agent can switch to during a call beside the provider's own. See
+[Add a character voice](https://docs.openclaw.ai/plugins/facetime#add-a-character-voice).
 
 `realtime.interruption` is optional and changes nothing while it is unset: the voice
 provider then stops the agent at the first caller sound. Set (an empty object is

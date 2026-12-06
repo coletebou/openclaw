@@ -43,6 +43,22 @@ describe("facetime config", () => {
     ).toEqual({ holdMs: 250, groupHoldMs: 0, words: ["Lux", "hold on"] });
   });
 
+  it("reads character voices by name and refuses one without settings", () => {
+    const owner = { ownerHandles: ["omar@example.com"] };
+    expect(resolveFaceTimeConfig(owner).realtime.characterVoices).toEqual({});
+    expect(
+      resolveFaceTimeConfig({
+        ...owner,
+        realtime: {
+          characterVoices: { " mouse ": { provider: "elevenlabs" }, " ": { provider: "openai" } },
+        },
+      }).realtime.characterVoices,
+    ).toEqual({ mouse: { provider: "elevenlabs" } });
+    expect(() =>
+      resolveFaceTimeConfig({ ...owner, realtime: { characterVoices: { mouse: {} } } }),
+    ).toThrow("realtime.characterVoices.mouse must be text-to-speech settings");
+  });
+
   it.each([
     [
       { holdMs: -1 },

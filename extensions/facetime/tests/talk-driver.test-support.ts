@@ -97,6 +97,9 @@ vi.mock("openclaw/plugin-sdk/realtime-voice", () => ({
   consultRealtimeVoiceAgent: mocks.consult,
   createRealtimeVoiceBridgeSession: mocks.createSession,
   getRealtimeVoiceProvider: vi.fn((providerId: string) => ({ id: providerId })),
+  // Speech that is already PCM16 at the call's rate passes through both unchanged.
+  mulawToPcm: (audio: Buffer) => audio,
+  resamplePcm: (audio: Buffer) => audio,
   createTalkSessionController: vi.fn(() => {
     const recentEvents: unknown[] = [];
     const remember = (event: unknown) => {

@@ -9,6 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { FaceTimeCharacterVoices } from "./talk-character.js";
 import { REALTIME_READY_TIMEOUT_MS } from "./talk-driver-config.js";
 
 /** How a provider session that is not yet the call's reports that it can take over, or cannot. */
@@ -51,11 +52,14 @@ const closeQuietly = async (session: RealtimeVoiceBridgeSession | undefined) => 
 /**
  * Owns one call's speaking voice: the model's voice tool and the change itself. A realtime
  * session cannot change voice once it has spoken, so a change opens a second provider session
- * in the new voice, hands the call to it, and closes the first.
+ * in the new voice, hands the call to it, and closes the first. A character voice is spoken
+ * for the model by a text-to-speech provider, so choosing one keeps the session.
  */
 export function createFaceTimeVoice(params: {
   voice: string | undefined;
   voices: readonly string[];
+  /** Voices a text-to-speech provider speaks for the model, offered by the same tool. */
+  characters?: FaceTimeCharacterVoices;
   logger: RuntimeLogger;
   getBridge: () => RealtimeVoiceBridgeSession | undefined;
   ensureTurn: () => string;
@@ -74,8 +78,17 @@ export function createFaceTimeVoice(params: {
   /** Rejects when the call's media stops, so a change never outlives its call. */
   callEnded: Promise<never>;
 }) {
+  // The provider session's own voice. A character, while one is on, is what the caller hears.
   let current = params.voice;
   let changing = false;
+  const characters = params.characters;
+  // The provider's own voices come first, so a character cannot take the name of one.
+  const voices = [
+    ...params.voices,
+    ...(characters?.names ?? []).filter(
+      (name) => !params.voices.some((voice) => voice.toLowerCase() === name.toLowerCase()),
+    ),
+  ];
 
   const changeTo = async (voice: string) => {
     const provider = await params.resolve(voice);
@@ -129,13 +142,15 @@ export function createFaceTimeVoice(params: {
         });
       const asked = (event.args as { voice?: unknown } | undefined)?.voice;
       const wanted = typeof asked === "string" ? asked.trim().toLowerCase() : "";
-      const voice = params.voices.find((candidate) => candidate.toLowerCase() === wanted);
+      const voice = voices.find((candidate) => candidate.toLowerCase() === wanted);
+      const character = voice !== undefined && !params.voices.includes(voice);
+      const heard = characters?.current() ?? current;
       let result: Record<string, unknown>;
       if (!wanted) {
-        result = { ok: true, voice: current, voices: params.voices };
+        result = { ok: true, voice: heard, voices };
       } else if (!voice) {
-        result = { ok: false, error: `no voice named "${wanted}"`, voices: params.voices };
-      } else if (voice === current) {
+        result = { ok: false, error: `no voice named "${wanted}"`, voices };
+      } else if (voice === heard) {
         // Worded so it cannot be read as a change that failed.
         result = {
           ok: true,
@@ -146,31 +161,48 @@ export function createFaceTimeVoice(params: {
         result = { ok: false, error: "a voice change is already under way" };
       } else {
         changing = true;
+        // Only a provider voice other than the session's own needs a session of its own.
+        const moves = !character && voice !== current;
         let failure: string | undefined;
         try {
-          await changeTo(voice);
+          if (moves) {
+            await changeTo(voice);
+          }
+          await characters?.select(character ? voice : undefined);
         } catch (error) {
           failure = formatErrorMessage(error);
         } finally {
           changing = false;
         }
-        if (failure === undefined) {
-          params.trace(`voice changed: ${current ?? "provider default"} -> ${voice}`);
-          current = voice;
-          settle({ ok: true, voice, changed: true });
-          // The session that asked is closed and cannot take a result. The new one has the
-          // conversation so far, and its first words tell the caller the change worked.
-          params
-            .getBridge()
-            ?.triggerGreeting(
-              `The voice change the caller asked for is complete: you now speak as ${voice}. Do not call any tool. Tell the caller in one short sentence that this is your new voice, ${voice}.`,
-            );
-          return;
+        if (failure !== undefined) {
+          // The call keeps the session and the voice it had.
+          params.logger.warn(`[facetime] voice change to ${voice} failed: ${failure}`);
+          params.trace(`voice change to ${voice} failed: ${failure}`);
+          result = { ok: false, error: `the voice could not be changed: ${failure}`, voice: heard };
+        } else {
+          params.trace(`voice changed: ${heard ?? "provider default"} -> ${voice}`);
+          if (moves) {
+            current = voice;
+            settle({ ok: true, voice, changed: true });
+            // The session that asked is closed and cannot take a result. The new one has the
+            // conversation so far, and its first words tell the caller the change worked.
+            params
+              .getBridge()
+              ?.triggerGreeting(
+                `The voice change the caller asked for is complete: you now speak as ${voice}. Do not call any tool. Tell the caller in one short sentence that this is your new voice, ${voice}.`,
+              );
+            return;
+          }
+          // The session carries on and reads this itself; its next words are in the new voice.
+          result = {
+            ok: true,
+            voice,
+            changed: true,
+            message: character
+              ? `You now speak as ${voice}. Another voice reads your words aloud, so say everything in plain words. Tell the caller in one short sentence that this is your new voice.`
+              : `You speak as ${voice} again. Tell the caller so in one short sentence.`,
+          };
         }
-        // The call keeps the session and the voice it had.
-        params.logger.warn(`[facetime] voice change to ${voice} failed: ${failure}`);
-        params.trace(`voice change to ${voice} failed: ${failure}`);
-        result = { ok: false, error: `the voice could not be changed: ${failure}`, voice: current };
       }
       try {
         await params.getBridge()?.submitToolResult(callId, result);

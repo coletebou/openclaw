@@ -55,6 +55,10 @@
               "additionalProperties": true
             }
           },
+          "characterVoices": {
+            "type": "object",
+            "additionalProperties": { "type": "object", "additionalProperties": true }
+          },
           "interruption": {
             "type": "object",
             "additionalProperties": false,
@@ -180,6 +184,11 @@
     "realtime.voice": { "label": "Realtime Voice", "advanced": true },
     "realtime.sessionKey": { "label": "Agent Session Key", "advanced": true },
     "realtime.toolPolicy": { "label": "Tool Policy", "advanced": true },
+    "realtime.characterVoices": {
+      "label": "Character Voices",
+      "help": "Extra voices for realtime mode, by the name the agent switches to. Each is text-to-speech settings laid over the host's tts: while one is on, the realtime model's words are spoken by that voice instead of its own. The agent chooses one during a call.",
+      "advanced": true
+    },
     "realtime.interruption.holdMs": {
       "label": "Interruption Hold (ms)",
       "help": "How long a caller must speak before the agent stops talking. 0 stops it at the first sound. Setting anything under realtime.interruption moves interruptions from the voice provider to the plugin.",

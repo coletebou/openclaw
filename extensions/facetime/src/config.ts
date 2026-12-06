@@ -111,6 +111,30 @@ function resolveInterruption(value: unknown) {
   };
 }
 
+/**
+ * Voices a text-to-speech provider speaks for the realtime model, by the name the agent
+ * switches to. Each value is laid over the host's `tts` settings, as `voice.tts` is.
+ */
+function resolveCharacterVoices(value: unknown): Record<string, Record<string, unknown>> {
+  const voices: Record<string, Record<string, unknown>> = {};
+  for (const [key, tts] of Object.entries(asRecord(value))) {
+    const name = normalizeOptionalString(key);
+    if (!name) {
+      continue;
+    }
+    if (name.length > 40) {
+      throw new Error("realtime.characterVoices names must not exceed 40 characters");
+    }
+    if (Object.keys(asRecord(tts)).length === 0) {
+      throw new Error(
+        `realtime.characterVoices.${name} must be text-to-speech settings, such as a provider and its voice`,
+      );
+    }
+    voices[name] = asRecord(tts);
+  }
+  return voices;
+}
+
 function resolveLevel(value: unknown, fallback: number) {
   if (value === undefined) {
     return fallback;
@@ -267,6 +291,7 @@ export function resolveFaceTimeConfig(input: unknown) {
       instructions: normalizeOptionalString(realtime.instructions) ?? DEFAULT_INSTRUCTIONS,
       providers: resolveProviders(realtime.providers),
       interruption: resolveInterruption(realtime.interruption),
+      characterVoices: resolveCharacterVoices(realtime.characterVoices),
     },
     voice: resolveVoice(raw.voice),
     // What to call each person on a call. Without an entry, a participant goes by the name

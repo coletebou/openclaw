@@ -170,6 +170,56 @@ This works when the realtime provider lists voices for the selected model; it ne
 no setting. The [call timeline](#call-timeline-and-records) records each change as
 `voice changed: <old> -> <new>`.
 
+### Add a character voice
+
+A realtime model speaks only in its provider's voices. `realtime.characterVoices` adds
+voices from a text-to-speech provider, each under the name the agent switches to:
+
+```json5
+{
+  plugins: {
+    entries: {
+      facetime: {
+        config: {
+          realtime: {
+            characterVoices: {
+              mouse: {
+                provider: "elevenlabs",
+                providers: {
+                  elevenlabs: { voiceId: "<voice id>", modelId: "eleven_flash_v2_5" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Each value is text-to-speech settings laid over the Gateway's own `tts` settings, the
+way `voice.tts` is in [chained mode](#let-the-agent-itself-answer-chained-mode). The
+provider needs its credentials on the Gateway, for example `ELEVENLABS_API_KEY`.
+
+Ask the agent to switch to the voice by name during a call. While a character is on:
+
+- The realtime model still hears you and answers. The call drops the model's own audio
+  and speaks its words in the character's voice. The provider session stays, so nothing
+  said is lost and no agent request is dropped.
+- Replies start a little later, by the time the text-to-speech provider takes for the
+  first sentence. The realtime provider still bills for the audio it generated.
+- When you interrupt, the agent stops, but the realtime model is not told how much of
+  its reply you heard.
+- Ask for one of the provider's voices to go back. A character lasts until the call
+  ends.
+
+Before the agent confirms the change, the voice speaks one word that nobody hears. If
+that fails, the call keeps the voice it had and the agent says so. If a character stops
+working later in the call, the next reply is in the model's own voice again. A character
+cannot take the name of a provider voice. The timeline records
+`character voice: <n> chars to <n>ms of audio in <n>ms` for each sentence.
+
 ### Make the agent harder to interrupt
 
 By default the realtime provider stops the agent the moment it hears the caller: any sound
