@@ -3,7 +3,11 @@ import { expect, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   buildCancelResult: vi.fn((message: string) => ({ status: "cancelled", message })),
   bridge: {
-    bridge: { supportsToolResultContinuation: false },
+    bridge: {
+      supportsToolResultContinuation: false,
+      isConnected: () => true,
+      sendUserMessage: vi.fn(),
+    },
     acknowledgeMark: vi.fn(),
     close: vi.fn(),
     connect: vi.fn<() => Promise<void>>(),
@@ -47,6 +51,7 @@ const mocks = vi.hoisted(() => ({
     | {
         onError(error: Error): void | Promise<void>;
         onInputAudio(audio: Buffer): void;
+        onOutputAudio(audio: Buffer, startsAtMs: number): void;
         onPlaybackDrained(event: { generation: number; playedFrames: number }): void;
       },
   sessionParams: undefined as

@@ -118,8 +118,7 @@ export async function startFaceTimeTalkDriver(params: {
   let startupFailure: Error | undefined;
   const startupFailureDeferred = createDeferred<never>();
   const startupFailurePromise = startupFailureDeferred.promise;
-  // A provider or audio callback can fail while connect() is still pending.
-  // Keep that failure observable until startup either rejects or returns a live driver.
+  // Keep callback failures observable while provider startup is pending.
   void startupFailurePromise.catch(() => {});
 
   const signalStartupFailure = (error: Error) => {
@@ -149,8 +148,7 @@ export async function startFaceTimeTalkDriver(params: {
     if (suspendMediaPromise) {
       return await suspendMediaPromise;
     }
-    // Set the terminal media state before touching the provider. Its close
-    // callback must not report a second failure or restart any media path.
+    // Set the terminal media state before provider close can trigger recovery.
     mediaSuspended = true;
     activated = false;
     // Every way a call's media ends passes here, so the meter can never outlive the call.
@@ -292,6 +290,7 @@ export async function startFaceTimeTalkDriver(params: {
     getBridge: () => bridge,
     getGeneration: () => modelMediaGeneration,
     isUnavailable: () => stopped || mediaSuspended,
+    canSpeakProgress: () => !playback.active() && pump.queuedSpeechFrames() === 0,
     ensureTurn,
     remember,
     suspendMedia,
@@ -352,7 +351,7 @@ export async function startFaceTimeTalkDriver(params: {
       return safeToClose;
     },
     onPlaybackDrained: playback.finishDrained,
-    onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio),
+    onOutputAudio: toBoth(params.avatar?.speak, trace.heardAudio, consultController.progressAudio),
     onOutputCleared: toBoth(params.avatar?.clear, trace.heardAudioCleared),
   });
   trace.start({
@@ -482,17 +481,14 @@ export async function startFaceTimeTalkDriver(params: {
             }
             if (role === "assistant") {
               playback.said(text, final);
+              if (final) {
+                consultController.progressTranscript(text);
+              }
             }
             const turnId = ensureTurn();
+            const phase = final ? "done" : "delta";
             remember({
-              type:
-                role === "assistant"
-                  ? final
-                    ? "output.text.done"
-                    : "output.text.delta"
-                  : final
-                    ? "transcript.done"
-                    : "transcript.delta",
+              type: role === "assistant" ? `output.text.${phase}` : `transcript.${phase}`,
               turnId,
               payload: role === "assistant" ? { text } : { role, text },
               final,
@@ -540,6 +536,7 @@ export async function startFaceTimeTalkDriver(params: {
               });
             }
             if (event.type === "response.created") {
+              consultController.progressResponseStarted();
               playback.start(event.responseId);
             } else if (event.type === "session.continuity.reset") {
               resetProviderContinuity();
@@ -737,7 +734,7 @@ export async function startFaceTimeTalkDriver(params: {
       activated = true;
       trace.event("call audio active: the caller can hear the agent");
       params.avatar?.setCallActive(true);
-      canvasCall = params.canvas?.startCall(params.participants, consultController.pushProgress);
+      canvasCall = params.canvas?.startCall(params.participants);
       initialGreeting.schedule();
     },
     suspendMedia,

@@ -207,11 +207,13 @@ WebSocket upgrades on the configured path and preserve the Gateway's device-auth
 
 The rail can show work from the subscribed main session during the call. Narration mode strips tool
 arguments at the Gateway, so remote pills normally show tool names and timing. Local tool activity
-can add redacted targets. The realtime caller can ask `facetime_progress` for the latest observed
-consult activity. Group calls have the same redaction and voice progress as one-to-one calls.
+can add redacted targets. During a realtime consult, the call gives a short spoken update about
+every 20 seconds when the voice is free. It names the redacted local or remote tool and elapsed
+time, or says it is still checking with the main agent when there is no tool activity. The caller
+can also ask `facetime_progress` for the latest observed activity. Group calls follow the same rules.
 
 Use `facetime_canvas` with `action: "privacy", mode: "private"` to hide the rail and document and
-pause detailed voice progress. Use `mode: "shared"` to resume and show the document again. Canvas
+pause spoken progress. Use `mode: "shared"` to resume and show the document again. Canvas
 commands can update the hidden document while privacy is on. The Gateway logs roster counts and
 group mode, privacy switches, renderer exits, and per-call pill and progress totals.
 

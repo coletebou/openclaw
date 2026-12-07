@@ -13,7 +13,7 @@ import {
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
-import type { CanvasProgress, FaceTimeCanvasCall } from "./canvas-hub.js";
+import type { FaceTimeCanvasCall } from "./canvas-hub.js";
 import type { FaceTimeConfig } from "./config.js";
 import {
   controlFaceTimeCanvas,
@@ -37,9 +37,10 @@ type PendingAgentConsult = {
   generation: number;
   abortController: AbortController;
   startedAt: number;
-  progressReady: boolean;
-  latestProgress?: string;
+  progressTimer?: NodeJS.Timeout;
 };
+
+const PROGRESS_INTERVAL_MS = 20_000;
 
 export function createFaceTimeConsultController(params: {
   config: FaceTimeConfig;
@@ -55,6 +56,7 @@ export function createFaceTimeConsultController(params: {
   getBridge: () => RealtimeVoiceBridgeSession | undefined;
   getGeneration: () => number;
   isUnavailable: () => boolean;
+  canSpeakProgress: () => boolean;
   ensureTurn: () => string;
   remember: (input: TalkEventInput) => void;
   suspendMedia: (reason: string) => Promise<void>;
@@ -71,49 +73,75 @@ export function createFaceTimeConsultController(params: {
     pending.get(consult.callId) === consult &&
     consult.generation === params.getGeneration() &&
     !params.isUnavailable();
-  let lastProgressAt = -Infinity;
   const activeConsult = () =>
     [...pending.values()].find(
       (consult) => !consult.cancelRequested && !consult.terminalSubmitted && ownsConsult(consult),
     );
   const elapsedSec = (consult: PendingAgentConsult, now: number) =>
     Math.max(0, Math.floor((now - consult.startedAt) / 1000));
-  const pushProgress = (progress: CanvasProgress | undefined) => {
-    const consult = activeConsult();
-    if (!consult) {
-      return;
-    }
-    const canvas = params.getCanvasCall?.();
-    if (!progress || !canvas || canvas.isPrivate()) {
-      consult.latestProgress = undefined;
-      return;
-    }
-    const phase =
-      progress.phase === "running" ? "Running" : progress.phase === "ok" ? "Finished" : "Failed";
-    const line = `${phase} ${progress.tool}`;
-    consult.latestProgress = line;
-    const now = Date.now();
+
+  const submitProgress = async (consult: PendingAgentConsult, result: unknown) => {
     const bridge = params.getBridge();
-    if (
-      !consult.progressReady ||
-      now - lastProgressAt < 10_000 ||
-      !bridge?.bridge.supportsToolResultContinuation
-    ) {
-      return;
-    }
-    lastProgressAt = now;
-    void (async () => {
+    if (bridge?.bridge.supportsToolResultContinuation) {
       try {
-        await bridge.submitToolResult(
-          consult.callId,
-          { status: "working", progress: line, elapsedSec: elapsedSec(consult, now) },
-          { willContinue: true },
-        );
-        canvas.recordProgressSent();
+        await bridge.submitToolResult(consult.callId, result, { willContinue: true });
       } catch {
-        params.logger.debug?.("[facetime] canvas progress could not be delivered");
+        params.logger.debug?.("[facetime] consult continuation could not be delivered");
       }
-    })();
+    }
+  };
+  let speech:
+    | {
+        canvas: FaceTimeCanvasCall;
+        cue: string;
+        audioWritten: boolean;
+        transcriptMatched: boolean;
+      }
+    | undefined;
+  const countProgressSpeech = () => {
+    if (speech?.audioWritten && speech.transcriptMatched) {
+      speech.canvas.recordProgressSent();
+      speech = undefined;
+    }
+  };
+  const startProgress = (consult: PendingAgentConsult, canvas: FaceTimeCanvasCall) => {
+    let nextAt = consult.startedAt + PROGRESS_INTERVAL_MS;
+    consult.progressTimer = setInterval(() => {
+      const now = Date.now();
+      if (
+        now < nextAt ||
+        activeConsult() !== consult ||
+        canvas.isPrivate() ||
+        !params.canSpeakProgress()
+      ) {
+        return;
+      }
+      const bridge = params.getBridge();
+      if (!bridge?.bridge.sendUserMessage || !bridge.bridge.isConnected()) {
+        return;
+      }
+      nextAt = now + PROGRESS_INTERVAL_MS;
+      const activity = canvas.latestActivity(true);
+      const tool =
+        activity && (activity.source === "remote" || activity.tool !== consult.name)
+          ? activity
+          : undefined;
+      const cue = tool
+        ? `Still checking on the ${tool.source} tool`
+        : "Still checking with the main agent";
+      const elapsed = elapsedSec(consult, now);
+      const line = `${cue}${tool ? ` ${tool.tool}` : ""}, ${elapsed} seconds.`;
+      void submitProgress(consult, { status: "working", progress: line, elapsedSec: elapsed });
+      speech = { canvas, cue: cue.toLowerCase(), audioWritten: false, transcriptMatched: false };
+      try {
+        // While a tool call is pending, OpenAI speaks this through a standalone
+        // audio response. A continuation result alone only supplies model context.
+        bridge.sendUserMessage(`Say this status aloud exactly once. Do not call tools. "${line}"`);
+      } catch {
+        speech = undefined;
+        params.logger.debug?.("[facetime] spoken consult progress could not be requested");
+      }
+    }, 1_000).unref();
   };
   const failDelivery = async (
     event: { callId: string; name: string; turnId?: string },
@@ -141,9 +169,11 @@ export function createFaceTimeConsultController(params: {
   };
 
   const abortConsult = (consult: PendingAgentConsult, reason: string) => {
+    clearInterval(consult.progressTimer);
     consult.abortController.abort(new Error(`FaceTime agent consult ${reason}`));
   };
   const abortForClose = () => {
+    speech = undefined;
     for (const consult of pending.values()) {
       consult.cancelRequested = true;
       pending.delete(consult.callId);
@@ -301,12 +331,19 @@ export function createFaceTimeConsultController(params: {
     const canvas = params.getCanvasCall?.();
     if (canvas && event.name === FACETIME_PROGRESS_TOOL_NAME) {
       const consult = activeConsult();
+      const activity = canvas.latestActivity();
+      const phase =
+        activity?.phase === "running"
+          ? "Running"
+          : activity?.phase === "ok"
+            ? "Finished"
+            : "Failed";
       const result = canvas.isPrivate()
         ? { status: "working" }
         : consult
           ? {
               status: "working",
-              progress: consult.latestProgress ?? "Working",
+              progress: activity ? `${phase} ${activity.tool}` : "Checking with the main agent",
               elapsedSec: elapsedSec(consult, Date.now()),
             }
           : { status: "idle" };
@@ -349,7 +386,6 @@ export function createFaceTimeConsultController(params: {
       generation: params.getGeneration(),
       abortController: new AbortController(),
       startedAt: Date.now(),
-      progressReady: false,
     };
     pending.set(callId, consult);
     params.remember({
@@ -367,9 +403,6 @@ export function createFaceTimeConsultController(params: {
     });
     const bridge = params.getBridge();
     if (bridge?.bridge.supportsToolResultContinuation && !canvas?.isPrivate()) {
-      if (canvas) {
-        lastProgressAt = Date.now();
-      }
       try {
         await bridge.submitToolResult(
           callId,
@@ -389,11 +422,14 @@ export function createFaceTimeConsultController(params: {
         return;
       }
     }
-    consult.progressReady = true;
+    if (canvas) {
+      startProgress(consult, canvas);
+    }
     const deliverResult = async (result: unknown, backendError?: string) => {
       if (!ownsConsult(consult) || consult.cancelRequested) {
         return;
       }
+      clearInterval(consult.progressTimer);
       consult.terminalSubmitted = true;
       try {
         const currentBridge = params.getBridge();
@@ -458,5 +494,27 @@ export function createFaceTimeConsultController(params: {
       },
     );
   };
-  return { abortForClose, handleToolCall, pushProgress };
+  return {
+    abortForClose,
+    handleToolCall,
+    progressResponseStarted() {
+      if (speech) {
+        speech.audioWritten = false;
+        speech.transcriptMatched = false;
+      }
+    },
+    progressAudio(this: void) {
+      if (speech) {
+        speech.audioWritten = true;
+        countProgressSpeech();
+      }
+    },
+    progressTranscript(text: string) {
+      if (speech) {
+        const words = text.toLowerCase().replace(/\s+/gu, " ").trim();
+        speech.transcriptMatched = words.startsWith(speech.cue) && /\bseconds\b/u.test(words);
+        countProgressSpeech();
+      }
+    },
+  };
 }

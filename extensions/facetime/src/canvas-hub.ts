@@ -53,11 +53,8 @@ type CanvasMessage =
   | CanvasStageMessage;
 type StageDocs = Extract<CanvasStageMessage, { type: "stage.set_doc" }>;
 type StageEdit = Extract<CanvasStageMessage, { type: "stage.patch" | "stage.exec_js" }>;
-export type CanvasProgress = Pick<Activity, "tool" | "phase">;
-
 type Call = {
   privateMode: boolean;
-  onProgress?: (progress: CanvasProgress | undefined) => void;
   gatewayStop?: () => void;
   unsubscribe?: () => void;
   pills: Map<string, Activity>;
@@ -161,7 +158,6 @@ export function createFaceTimeCanvasHub(params: {
       tool?: string;
       args?: unknown;
       phase: Activity["phase"];
-      remote?: boolean;
     },
   ) {
     if (active !== call || call.privateMode) {
@@ -198,9 +194,6 @@ export function createFaceTimeCanvasHub(params: {
       }
     }
     broadcast(pill);
-    if (event.remote) {
-      call.onProgress?.({ tool: pill.tool, phase: pill.phase });
-    }
   }
   function recordGateway(call: Call, event: CanvasGatewayEvent) {
     const { data, runId } = event;
@@ -212,7 +205,6 @@ export function createFaceTimeCanvasHub(params: {
             recordActivity(call, {
               key,
               phase: data.phase === "error" ? "err" : "ok",
-              remote: true,
             });
           }
         }
@@ -233,13 +225,11 @@ export function createFaceTimeCanvasHub(params: {
         tool: data.name,
         args: data.args,
         phase: "running",
-        remote: true,
       });
     } else if (data.phase === "result" || data.phase === "end" || data.phase === "error") {
       recordActivity(call, {
         key,
         phase: data.isError === true || data.phase === "error" ? "err" : "ok",
-        remote: true,
       });
     }
   }
@@ -308,7 +298,6 @@ export function createFaceTimeCanvasHub(params: {
       call.gatewayStop?.();
       call.gatewayStop = undefined;
       call.pills.clear();
-      call.onProgress?.(undefined);
     }
     broadcast({ type: "privacy", mode });
     if (!privateMode) {
@@ -510,7 +499,7 @@ export function createFaceTimeCanvasHub(params: {
       });
       return true;
     },
-    startCall(tracker?: FaceTimeParticipantTracker, onProgress?: Call["onProgress"]) {
+    startCall(tracker?: FaceTimeParticipantTracker) {
       if (closed) {
         return undefined;
       }
@@ -519,7 +508,6 @@ export function createFaceTimeCanvasHub(params: {
       }
       const call: Call = {
         privateMode: false,
-        onProgress,
         pills: new Map(),
         pillsCreated: 0,
         progressUpdatesSent: 0,
@@ -553,6 +541,25 @@ export function createFaceTimeCanvasHub(params: {
           }
         },
         setPrivacy: (on: boolean) => setPrivacy(call, on),
+        latestActivity(runningOnly = false) {
+          if (call.privateMode || active !== call) {
+            return undefined;
+          }
+          expireActivity(call, Date.now());
+          const entries = Array.from(call.pills).filter(
+            ([, pill]) => !runningOnly || pill.phase === "running",
+          );
+          const entry = entries.findLast(([key]) => key.startsWith("gateway:")) ?? entries.at(-1);
+          if (entry) {
+            const [key, { tool, phase }] = entry;
+            return {
+              tool,
+              phase,
+              source: key.startsWith("gateway:") ? "remote" : "local",
+            } as const;
+          }
+          return undefined;
+        },
         recordProgressSent() {
           call.progressUpdatesSent++;
         },

@@ -50,6 +50,7 @@ afterEach(async () => {
       ),
     );
     servers.clear();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   }
@@ -271,6 +272,7 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
     await mocks.sessionParams!.onToolCall({ name, itemId: callId, callId, args });
   };
   const voice = mocks.bridge.submitToolResult;
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   expect(mocks.sessionParams?.tools?.map(({ name }) => name)).toEqual(
     expect.arrayContaining(["facetime_progress", "facetime_canvas", "facetime_group_mode"]),
   );
@@ -302,15 +304,11 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
     partialResult: "fake partial",
   });
   await first;
-  expect(voice).toHaveBeenLastCalledWith(
-    "consult",
-    { status: "working", progress: "Running exec", elapsedSec: 10 },
-    { willContinue: true },
-  );
+  expect(mocks.bridge.sendUserMessage).not.toHaveBeenCalled();
   const next = viewer.next("activity.upsert", { tool: "exec", phase: "err" });
   push("raw-tool-id", { phase: "result", isError: true, result: "fake result body" });
   await next;
-  expect(voice).toHaveBeenCalledTimes(2);
+  expect(voice).toHaveBeenCalledTimes(1);
   await tool("facetime_progress", "early-poll");
   expect(voice).toHaveBeenLastCalledWith(
     "early-poll",
@@ -321,11 +319,7 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
   const runningRead = viewer.next("activity.upsert", { tool: "read", target: null });
   remoteStart("read-1", "read");
   await runningRead;
-  expect(voice).toHaveBeenLastCalledWith(
-    "consult",
-    { status: "working", progress: "Running read", elapsedSec: 20 },
-    { willContinue: true },
-  );
+  expect(mocks.bridge.sendUserMessage).not.toHaveBeenCalled();
   expect(JSON.stringify(viewer.frames)).not.toMatch(
     /unrelated_tool|raw-tool-id|raw-run-id|ghp_fixture|fake (stdout|partial|result body)/u,
   );
@@ -373,10 +367,9 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
   const groupPill = viewer.next("activity.upsert", { tool: "write" });
   remoteStart("group-work", "write");
   await groupPill;
-  expect(voice).toHaveBeenLastCalledWith(
-    "consult",
-    { status: "working", progress: "Running write", elapsedSec: 30 },
-    { willContinue: true },
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(mocks.bridge.sendUserMessage).toHaveBeenLastCalledWith(
+    expect.stringContaining("Still checking on the remote tool write, 30 seconds."),
   );
   await tool("facetime_progress", "group-poll");
   expect(voice).toHaveBeenLastCalledWith(
@@ -404,7 +397,7 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
   await tool("facetime_group_mode", "clear-manual-group", { on: false });
   await tool("facetime_progress", "private-poll");
   expect(voice).toHaveBeenLastCalledWith("private-poll", { status: "working" }, undefined);
-  expect(voice.mock.calls.filter((submission) => submission[2]?.willContinue)).toHaveLength(4);
+  expect(voice.mock.calls.filter((submission) => submission[2]?.willContinue)).toHaveLength(2);
 
   const returning = viewer.next("privacy", { mode: "shared" });
   const replayed = viewer.next("stage.patch", { ops: hiddenEdit.ops });
@@ -420,11 +413,6 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
   const resumedPill = viewer.next("activity.upsert", { tool: "read" });
   remoteStart("resumed-work", "read");
   await resumedPill;
-  expect(voice).toHaveBeenLastCalledWith(
-    "consult",
-    { status: "working", progress: "Running read", elapsedSec: 45 },
-    { willContinue: true },
-  );
   const card = viewer.next("stage.set_doc", {
     html: "<h1>Review</h1><p>&lt;done&gt; [redacted]</p>",
   });
@@ -442,8 +430,103 @@ it("shares redacted canvas and progress with unknown and group rosters, and paus
   expect(kill).toHaveBeenCalledWith("SIGTERM");
   expect(logger.info).toHaveBeenCalledWith("[facetime] canvas renderer exited code=0 signal=none");
   expect(logger.info).toHaveBeenCalledWith(
-    "[facetime] canvas call ended pills=8 progressUpdatesSent=4",
+    "[facetime] canvas call ended pills=8 progressUpdatesSent=0",
   );
   expect(logger.info.mock.calls.flat().join("\n")).not.toContain("example.test");
   expect((await post(doc)).status).toBe(409);
 });
+
+it.each([true, false])(
+  "speaks timed group consult progress without a Gateway event (continuation=%s)",
+  async (continuation) => {
+    resetTalkDriverMocks();
+    mocks.bridge.bridge.supportsToolResultContinuation = continuation;
+    const config = resolveFaceTimeConfig({ ownerHandles: [owner], canvas: { enabled: true } });
+    const logger = { ...console, info: vi.fn() };
+    const hub = createFaceTimeCanvasHub({
+      pluginRoot,
+      gatewayPort: 18789,
+      config: config.canvas,
+      logger,
+    });
+    closeFixtures.push(() => hub.close());
+    const tracker = createFaceTimeParticipantTracker({ ownerHandles: [owner] });
+    tracker.observe({ participants: [participant(owner), participant("guest@example.test")] });
+    const result = Promise.withResolvers<{ text: string }>();
+    mocks.consult.mockReturnValueOnce(result.promise);
+    const driver = await startReadyFaceTimeTalkDriver(
+      startParams({ canvas: hub, config, participants: tracker }),
+    );
+    closeFixtures.push(() => driver.close());
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    driver.activate();
+    platform.mockRestore();
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    const session = mocks.sessionParams!;
+    const consult = "openclaw_agent_consult";
+    await session.onToolCall({ name: consult, callId: "consult", itemId: "consult", args: {} });
+    const say = mocks.bridge.sendUserMessage;
+    const submit = mocks.bridge.submitToolResult;
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(say).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(say).toHaveBeenLastCalledWith(
+      expect.stringContaining("Still checking with the main agent, 20 seconds."),
+    );
+
+    mocks.pump.writeOutputAudio.mockImplementationOnce((audio: Buffer) =>
+      mocks.pumpParams?.onOutputAudio(audio, Date.now()),
+    );
+    const emitReply = (id: string, text: string, audio: boolean) => {
+      session.onEvent({ direction: "server", type: "response.created", responseId: id });
+      if (audio) {
+        session.audioSink.sendAudio(Buffer.from([1, 0, 2, 0]));
+      }
+      session.onTranscript?.("assistant", text, true);
+      session.onResponseDone?.({ status: "completed", responseId: id });
+    };
+    emitReply("first", "Still checking with the main agent, twenty seconds.", true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(say).toHaveBeenCalledTimes(2);
+    expect(say).toHaveBeenLastCalledWith(
+      expect.stringContaining("Still checking with the main agent, 40 seconds."),
+    );
+    emitReply("second", "Still checking with the main agent, forty seconds.", false);
+    expect(submit.mock.calls.filter(([callId]) => callId === "consult")).toEqual(
+      continuation
+        ? [
+            ["consult", { status: "working" }, { willContinue: true }],
+            ["consult", expect.objectContaining({ elapsedSec: 20 }), { willContinue: true }],
+            ["consult", expect.objectContaining({ elapsedSec: 40 }), { willContinue: true }],
+          ]
+        : [],
+    );
+    expect(mocks.bridge.handleBargeIn).not.toHaveBeenCalled();
+    expect(mocks.consult).toHaveBeenCalledOnce();
+    const privacy = async (mode: string) =>
+      await session.onToolCall({
+        name: "facetime_canvas",
+        callId: mode,
+        itemId: mode,
+        args: { action: "privacy", mode },
+      });
+    await privacy("private");
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(say).toHaveBeenCalledTimes(2);
+    await privacy("shared");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(say).toHaveBeenLastCalledWith(
+      expect.stringContaining("Still checking with the main agent, 81 seconds."),
+    );
+    result.resolve({ text: "Complete." });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(submit).toHaveBeenLastCalledWith("consult", { text: "Complete." });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(say).toHaveBeenCalledTimes(3);
+    await driver.close();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringMatching(/canvas call ended pills=\d+ progressUpdatesSent=1$/u),
+    );
+  },
+);
