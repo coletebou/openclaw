@@ -167,18 +167,21 @@ Gateway subscription, and the optional tailnet command listener.
     rendererBinary: "/Applications/LuxCamera.app/Contents/MacOS/LuxCamera",
     gateway: {
       enabled: true,
-      url: "ws://100.65.65.32:18891/ws",
+      url: "ws://<gateway-host>:<port>/ws",
       tokenEnv: "FACETIME_CANVAS_GATEWAY_TOKEN",
     },
     ingress: {
       enabled: true,
-      host: "100.126.62.127",
+      host: "<mac-tailnet-ip>",
       port: 18795,
-      allowPeers: ["100.65.65.32"],
+      allowPeers: ["<gateway-tailnet-ip>"],
     },
   },
 }
 ```
+
+Set `canvas.gateway.url` before enabling the Gateway subscription. The command listener requires
+`canvas.ingress.host` and at least one address in `canvas.ingress.allowPeers`.
 
 Provision a paired `operator` device credential carrying `operator.sessions.read` with read access
 to the materialized `agent:main:main` session on the event Gateway. Set the paired device token in
@@ -197,8 +200,8 @@ voice updates, and requires `groupSafe: true` on incoming canvas commands.
 
 Set `FACETIME_CANVAS_TOKEN` on both hosts for the tailnet command listener. Run the package's
 `scripts/facetime-canvas` with `set_doc`, `patch`, `exec_js`, `viewport`, or `clear`. The CLI reads a
-JSON object from a file or stdin, up to 512 KiB. Override its endpoint with `FACETIME_CANVAS_URL`.
-Commands and documents are kept in call memory and cleared on hangup. `set_doc` replaces the
+JSON object from a file or stdin, up to 512 KiB. Set `FACETIME_CANVAS_URL` to the listener's full
+endpoint, such as `http://<mac-tailnet-ip>:18795/facetime/canvas`. Commands and documents are kept in call memory and cleared on hangup. `set_doc` replaces the
 canvas in an isolated frame, including its scripts and timers. The frame cannot read the activity
 rail. Its content security policy blocks network fetches and external resources. It permits data
 and blob images and media, and the redactor still applies to the submitted source.

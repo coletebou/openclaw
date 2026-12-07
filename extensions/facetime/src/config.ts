@@ -278,22 +278,26 @@ function resolveCanvas(value: unknown) {
   const raw = asRecord(value);
   const gateway = asRecord(raw.gateway);
   const ingress = asRecord(raw.ingress);
-  const url = normalizeOptionalString(gateway.url) ?? "ws://100.65.65.32:18891/ws";
-  const target = URL.parse(url);
+  const gatewayEnabled = asBoolean(gateway.enabled) ?? false;
+  const ingressEnabled = asBoolean(ingress.enabled) ?? false;
+  const url = normalizeOptionalString(gateway.url);
+  const target = url ? URL.parse(url) : undefined;
   const tokenEnv = normalizeOptionalString(gateway.tokenEnv) ?? "FACETIME_CANVAS_GATEWAY_TOKEN";
-  const host = normalizeOptionalString(ingress.host) ?? "100.126.62.127";
+  const host = normalizeOptionalString(ingress.host);
   const port = ingress.port ?? 18795;
   const allowPeers =
-    ingress.allowPeers === undefined
-      ? ["100.65.65.32"]
-      : normalizeTrimmedStringList(ingress.allowPeers);
+    ingress.allowPeers === undefined ? undefined : normalizeTrimmedStringList(ingress.allowPeers);
+  if (gatewayEnabled && !url) {
+    throw new Error("canvas.gateway.url is required when canvas.gateway.enabled is true");
+  }
   if (
-    !target ||
-    !["ws:", "wss:"].includes(target.protocol) ||
-    target.username ||
-    target.password ||
-    target.hash ||
-    target.search
+    url &&
+    (!target ||
+      !["ws:", "wss:"].includes(target.protocol) ||
+      target.username ||
+      target.password ||
+      target.hash ||
+      target.search)
   ) {
     throw new Error(
       "canvas.gateway.url must be a ws or wss endpoint without embedded credentials, query, or fragment",
@@ -302,13 +306,21 @@ function resolveCanvas(value: unknown) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(tokenEnv)) {
     throw new Error("canvas.gateway.tokenEnv must be an environment variable name");
   }
-  if (!isIP(host) || host === "0.0.0.0" || host === "::" || host === "::0") {
+  if (ingressEnabled && !host) {
+    throw new Error("canvas.ingress.host is required when canvas.ingress.enabled is true");
+  }
+  if (host && (!isIP(host) || host === "0.0.0.0" || host === "::" || host === "::0")) {
     throw new Error("canvas.ingress.host must be a specific IP address");
   }
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new Error("canvas.ingress.port must be a TCP port from 1 through 65535");
   }
-  if (allowPeers.some((peer) => !isIP(peer))) {
+  if (ingressEnabled && !allowPeers?.length) {
+    throw new Error(
+      "canvas.ingress.allowPeers must contain at least one IP address when canvas.ingress.enabled is true",
+    );
+  }
+  if (allowPeers?.some((peer) => !isIP(peer))) {
     throw new Error("canvas.ingress.allowPeers must contain IP literals");
   }
   return {
@@ -316,8 +328,14 @@ function resolveCanvas(value: unknown) {
     rendererBinary:
       normalizeOptionalString(raw.rendererBinary) ??
       "/Applications/LuxCamera.app/Contents/MacOS/LuxCamera",
-    gateway: { enabled: asBoolean(gateway.enabled) ?? false, url: target.href, tokenEnv },
-    ingress: { enabled: asBoolean(ingress.enabled) ?? false, host, port, allowPeers },
+    gateway:
+      gatewayEnabled && target
+        ? { enabled: true as const, url: target.href, tokenEnv }
+        : { enabled: false as const, url: target?.href, tokenEnv },
+    ingress:
+      ingressEnabled && host && allowPeers
+        ? { enabled: true as const, host, port, allowPeers }
+        : { enabled: false as const, host, port, allowPeers },
   };
 }
 

@@ -402,7 +402,8 @@ export function createFaceTimeCanvasHub(params: {
     );
   }
   function startIngress() {
-    if (!config.ingress.enabled || ingress || closed) {
+    const listenerConfig = config.ingress;
+    if (!listenerConfig.enabled || ingress || closed) {
       return;
     }
     const secret = process.env.FACETIME_CANVAS_TOKEN?.trim();
@@ -432,7 +433,7 @@ export function createFaceTimeCanvasHub(params: {
         const candidate = request.headers.authorization?.match(/^Bearer ([^\s]+)$/iu)?.[1];
         if (
           !peer ||
-          !config.ingress.allowPeers.includes(peer) ||
+          !listenerConfig.allowPeers.includes(peer) ||
           !matchesSecret(candidate, expected)
         ) {
           reply(403, { ok: false, error: "Forbidden" });
@@ -465,7 +466,7 @@ export function createFaceTimeCanvasHub(params: {
     ingress.on("error", () =>
       logger.warn("[facetime] canvas ingress could not bind its configured address"),
     );
-    ingress.listen(config.ingress.port, config.ingress.host);
+    ingress.listen(listenerConfig.port, listenerConfig.host);
   }
 
   return {

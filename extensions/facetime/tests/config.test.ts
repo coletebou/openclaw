@@ -114,6 +114,37 @@ describe("facetime config", () => {
     expect(enabled.callRecords).toEqual({ enabled: true, media: true });
   });
 
+  it("leaves canvas network endpoints unset by default", () => {
+    const { canvas } = resolveFaceTimeConfig({ canvas: { enabled: true } });
+    expect(canvas.gateway).toMatchObject({ enabled: false, url: undefined });
+    expect(canvas.ingress).toMatchObject({
+      enabled: false,
+      host: undefined,
+      allowPeers: undefined,
+    });
+  });
+
+  it.each([
+    [
+      { gateway: { enabled: true } },
+      "canvas.gateway.url is required when canvas.gateway.enabled is true",
+    ],
+    [
+      { ingress: { enabled: true, allowPeers: ["192.0.2.10"] } },
+      "canvas.ingress.host is required when canvas.ingress.enabled is true",
+    ],
+    [
+      { ingress: { enabled: true, host: "192.0.2.20" } },
+      "canvas.ingress.allowPeers must contain at least one IP address when canvas.ingress.enabled is true",
+    ],
+    [
+      { ingress: { enabled: true, host: "192.0.2.20", allowPeers: [] } },
+      "canvas.ingress.allowPeers must contain at least one IP address when canvas.ingress.enabled is true",
+    ],
+  ])("rejects enabled canvas networking without the required settings in %j", (canvas, error) => {
+    expect(() => resolveFaceTimeConfig({ canvas })).toThrow(error);
+  });
+
   it("keeps realtime as the voice mode and gives the chained stages working defaults", () => {
     const { voice } = resolveFaceTimeConfig({ ownerHandles: ["omar@example.com"] });
 

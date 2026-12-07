@@ -7,7 +7,7 @@ const [op, file = "-", ...extra] = process.argv.slice(2);
 
 async function main() {
   if (op === "--help" || op === "-h") {
-    console.log("Usage: facetime-canvas <set_doc|patch|exec_js|viewport|clear> [json-file|-]\nReads a JSON object from the file or stdin. clear needs no input.\nSet FACETIME_CANVAS_TOKEN and optionally FACETIME_CANVAS_URL.");
+    console.log("Usage: facetime-canvas <set_doc|patch|exec_js|viewport|clear> [json-file|-]\nReads a JSON object from the file or stdin. clear needs no input.\nSet FACETIME_CANVAS_TOKEN and FACETIME_CANVAS_URL.");
     return;
   }
   if (!types.has(op) || extra.length) {
@@ -16,6 +16,14 @@ async function main() {
   const token = process.env.FACETIME_CANVAS_TOKEN?.trim();
   if (!token) {
     throw new Error("FACETIME_CANVAS_TOKEN is required");
+  }
+  const endpoint = process.env.FACETIME_CANVAS_URL?.trim();
+  if (!endpoint) {
+    throw new Error("FACETIME_CANVAS_URL is required");
+  }
+  const url = URL.parse(endpoint);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("FACETIME_CANVAS_URL must be an HTTP endpoint without credentials, query, or fragment");
   }
   let fields = {};
   if (op !== "clear" || process.argv.length > 3) {
@@ -36,10 +44,6 @@ async function main() {
   const body = JSON.stringify({ ...fields, type: `stage.${op}` });
   if (Buffer.byteLength(body) > MAX_BYTES) {
     throw new Error("Canvas operation exceeds 512 KiB");
-  }
-  const url = new URL(process.env.FACETIME_CANVAS_URL || "http://100.126.62.127:18795/facetime/canvas");
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("FACETIME_CANVAS_URL must be an HTTP endpoint without credentials, query, or fragment");
   }
   const response = await fetch(url, {
     method: "POST",
