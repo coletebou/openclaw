@@ -9,6 +9,7 @@ import {
   type OpenClawPluginApi,
   type OpenClawPluginDefinition,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { FACETIME_CANVAS_SHELL, FACETIME_CANVAS_WS } from "./src/canvas-stage.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig } from "./src/config.js";
 import { inspectFaceTimeDriver, uninstallFaceTimeDriver } from "./src/driver-setup.js";
 import { inspectFaceTimeNativePackage } from "./src/plugin-paths.js";
@@ -27,6 +28,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
     const pluginRoot = api.rootDir ?? api.resolvePath(".");
     let runtimePromise: Promise<import("./runtime-api.js").FaceTimeRuntime> | undefined;
     let avatarFeedPromise: Promise<import("./runtime-api.js").FaceTimeAvatarFeed> | undefined;
+    let canvasHubPromise: Promise<import("./runtime-api.js").FaceTimeCanvasHub> | undefined;
     let uninstalling = false;
 
     // One feed serves the avatar page and every call's voice levels. It loads with the first
@@ -35,6 +37,18 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       (avatarFeedPromise ??= import("./runtime-api.js").then(({ createFaceTimeAvatarFeed }) =>
         createFaceTimeAvatarFeed({ pluginRoot }),
       ));
+
+    const ensureCanvasHub = () =>
+      (canvasHubPromise ??= import("./runtime-api.js").then(async ({ createFaceTimeCanvasHub }) => {
+        const avatarFeed = config.avatar.enabled ? await ensureAvatarFeed() : undefined;
+        return createFaceTimeCanvasHub({
+          pluginRoot,
+          gatewayPort: api.config.gateway?.port ?? 18789,
+          config: config.canvas,
+          logger: api.logger,
+          broadcastView: avatarFeed?.setCanvas,
+        });
+      }));
 
     const ensureRuntime = async () => {
       if (uninstalling) {
@@ -55,6 +69,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
             logger: api.logger,
             pluginRoot,
             avatar: config.avatar.enabled ? (await ensureAvatarFeed()).sink : undefined,
+            canvas: config.canvas.enabled ? await ensureCanvasHub() : undefined,
           }),
         )
         .catch((error: unknown) => {
@@ -81,6 +96,9 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       });
     };
     const stopRuntime = async () => {
+      const canvas = canvasHubPromise;
+      canvasHubPromise = undefined;
+      (await canvas)?.close();
       const feed = avatarFeedPromise;
       avatarFeedPromise = undefined;
       (await feed)?.close();
@@ -124,6 +142,26 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       });
     }
 
+    if (config.enabled && config.canvas.enabled) {
+      api.registerHttpRoute({
+        path: FACETIME_CANVAS_SHELL,
+        auth: "plugin",
+        match: "exact",
+        handler: async (req, res) => await (await ensureCanvasHub()).handleRequest(req, res),
+      });
+      api.registerHttpRoute({
+        path: FACETIME_CANVAS_WS,
+        auth: "plugin",
+        match: "exact",
+        handler: async (_req, res) => {
+          res.writeHead(426, { Upgrade: "websocket" }).end();
+          return true;
+        },
+        handleUpgrade: async (req, socket, head) =>
+          (await ensureCanvasHub()).handleUpgrade(req, socket, head),
+      });
+    }
+
     api.registerService({
       id: "facetime-runtime",
       async start() {
@@ -132,6 +170,9 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
         }
         try {
           await ensureRuntime();
+          if (config.canvas.enabled) {
+            (await ensureCanvasHub()).start();
+          }
         } catch (error) {
           api.logger.warn(`[facetime] startup skipped: ${formatErrorMessage(error)}`);
         }

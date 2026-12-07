@@ -13,6 +13,7 @@ import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import { labelFaceTimeCallerTurn, type FaceTimeParticipantTracker } from "./call-participants.js";
 import { createFaceTimeCallTrace, toBoth } from "./call-trace.js";
 import { createCallerNoiseGate } from "./caller-noise-gate.js";
+import type { FaceTimeCanvasCall, FaceTimeCanvasHub } from "./canvas-hub.js";
 import { createFaceTimeChainedAgent } from "./chained-agent.js";
 import { createFaceTimeEndpointer, type FaceTimeUtterance } from "./chained-endpointing.js";
 import { createFaceTimeSpeaker, type FaceTimeReplyOutcome } from "./chained-speaker.js";
@@ -67,6 +68,7 @@ export async function startFaceTimeChainedDriver(params: {
   /** Present when vision is enabled. This mode has no model to show the video to. */
   videoCaptureBinary?: string;
   avatar?: FaceTimeAvatarSink;
+  canvas?: FaceTimeCanvasHub;
   signal?: AbortSignal;
   onHangupRequested: () => Promise<void>;
   onFailure?: (error: Error) => boolean | Promise<boolean>;
@@ -100,7 +102,11 @@ export async function startFaceTimeChainedDriver(params: {
     recordsDir: params.config.callRecords.enabled ? resolveFaceTimeCallRecordsDir() : undefined,
     media: params.config.callRecords.media,
   });
-  const remember = (input: TalkEventInput) => talk.emit(trace.talkEvent(input));
+  let canvasCall: FaceTimeCanvasCall | undefined;
+  const remember = (input: TalkEventInput) => {
+    canvasCall?.recordTool(input);
+    return talk.emit(trace.talkEvent(input));
+  };
   const ensureTurn = () => talk.ensureTurn({ payload: { callUUID: params.callUUID } }).turnId;
 
   let stopped = false;
@@ -166,6 +172,8 @@ export async function startFaceTimeChainedDriver(params: {
     turnAbort.abort(new Error(`FaceTime call media stopped: ${reason}`));
     waiting.length = 0;
     endpointer.reset();
+    canvasCall?.close();
+    canvasCall = undefined;
     params.avatar?.setCallActive(false);
     suspendMediaPromise = (async () => {
       try {
@@ -725,6 +733,7 @@ export async function startFaceTimeChainedDriver(params: {
       activated = true;
       trace.event("call audio active: the caller can hear the agent");
       params.avatar?.setCallActive(true);
+      canvasCall = params.canvas?.startCall(params.participants);
       if (voice.greeting) {
         // The carrier can report active before its newly enabled media route is audible.
         greetingTimer = setTimeout(() => {

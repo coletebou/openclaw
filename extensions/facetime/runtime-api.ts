@@ -1,3 +1,4 @@
+export { createFaceTimeCanvasHub, type FaceTimeCanvasHub } from "./src/canvas-hub.js";
 export {
   createFaceTimeAvatarFeed,
   FACETIME_AVATAR_PATH,

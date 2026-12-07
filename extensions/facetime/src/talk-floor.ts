@@ -40,6 +40,7 @@ export function createFaceTimeCallFloor(params: {
   trace: (detail: string) => void;
   /** A line for the call record alone, which may name people. */
   record: (detail: string) => void;
+  onGroupModeRequest?: (on: boolean) => void;
 }) {
   const { logger, getBridge, ensureTurn, remember, trace } = params;
   const shared = { logger, getBridge, ensureTurn, remember, trace };
@@ -52,6 +53,7 @@ export function createFaceTimeCallFloor(params: {
           ...FACETIME_INTERRUPTION_STOP_WORDS,
         ],
         agentSpeaking: params.agentSpeaking,
+        onGroupModeRequest: params.onGroupModeRequest,
         ...shared,
       })
     : undefined;

@@ -14,6 +14,12 @@ import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "openclaw/plu
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import type { FaceTimeConfig } from "./config.js";
 import {
+  FACETIME_CANVAS_TOOL,
+  FACETIME_CANVAS_TOOL_NAME,
+  FACETIME_PROGRESS_TOOL,
+  FACETIME_PROGRESS_TOOL_NAME,
+} from "./talk-canvas.js";
+import {
   FACETIME_PARTICIPANTS_TOOL,
   FACETIME_PARTICIPANTS_TOOL_NAME,
 } from "./talk-participants.js";
@@ -110,7 +116,7 @@ export const FACETIME_GROUP_MODE_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: FACETIME_GROUP_MODE_TOOL_NAME,
   description:
-    "Group mode makes you harder to interrupt on a call with several people: a short sound no longer stops you mid-sentence. Call with on true when more than one person is on the call, and with on false when you are back to one.",
+    "Group mode hides private canvas activity and can make you harder to interrupt. Call with on true when several people share the call, and with on false when you are back to one.",
   parameters: {
     type: "object",
     properties: {
@@ -131,6 +137,7 @@ export function faceTimeCallTools(
     avatar: boolean;
     voice: boolean;
     groupMode?: boolean;
+    canvas?: boolean;
     participants?: boolean;
   },
 ): RealtimeVoiceTool[] {
@@ -141,6 +148,7 @@ export function faceTimeCallTools(
     ...(can.voice ? [FACETIME_VOICE_TOOL] : []),
     ...(can.groupMode ? [FACETIME_GROUP_MODE_TOOL] : []),
     ...(can.participants ? [FACETIME_PARTICIPANTS_TOOL] : []),
+    ...(can.canvas ? [FACETIME_CANVAS_TOOL, FACETIME_PROGRESS_TOOL] : []),
   ]);
 }
 
@@ -161,6 +169,7 @@ export function buildRealtimeInstructions(params: {
   /** Voices a text-to-speech provider speaks for the model, among those the voice tool lists. */
   characterVoices?: readonly string[];
   groupMode?: boolean;
+  canvas?: boolean;
   /** The call knows who is on it, so it finds a group call by itself and can name speakers. */
   participants?: boolean;
   /** For the session that takes a call over after a voice change: its voice and what was said. */
@@ -213,6 +222,12 @@ export function buildRealtimeInstructions(params: {
         "- On a call with several people, answer the person who spoke and use their name. Do not call someone by your owner's name unless the tool says it is them.",
       ].join("\n")
     : undefined;
+  const canvasInstructions = params.canvas
+    ? [
+        `- When the caller asks how the consult is going, call ${FACETIME_PROGRESS_TOOL_NAME} for the current answer. If it only says working, give that answer without repeating any earlier activity or tool names.`,
+        `- Use ${FACETIME_CANVAS_TOOL_NAME} for canvas changes. Mark content group-safe only when the caller asks to share it with everyone on the call.`,
+      ].join("\n")
+    : undefined;
   // Quoted and escaped, so words spoken earlier cannot pass for instructions to the new session.
   // The history ends with the caller asking for the voice, so the new session is told that the
   // request is done: on real calls it otherwise asked for the same voice again.
@@ -259,6 +274,7 @@ export function buildRealtimeInstructions(params: {
     voiceInstructions,
     groupModeInstructions,
     participantsInstructions,
+    canvasInstructions,
     proxyInstructions,
     handoverInstructions,
   ]

@@ -147,3 +147,66 @@ excluded from the package. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 The separately released Objective-C and Swift native sources, their adapted
 third-party notices, and their signing pipeline live in
 `openclaw/openclaw-facetime`.
+
+## FaceTime canvas
+
+The canvas adds an activity rail and a shared document over the LuxCamera avatar. The Gateway
+starts `LuxCamera canvas` when call media becomes active and stops it on hangup. For orientation
+changes, enable the existing avatar feed (`avatar.enabled`). The renderer uses the canvas shell on
+loopback and receives a fresh access token per Gateway start. Calls with an unknown roster or
+anyone other than a single configured owner start in group privacy mode.
+
+All canvas networking is opt-in. This plugin config enables the loopback canvas, the private-call
+Gateway subscription, and the optional tailnet command listener.
+
+```json5
+{
+  avatar: { enabled: true },
+  canvas: {
+    enabled: true,
+    rendererBinary: "/Applications/LuxCamera.app/Contents/MacOS/LuxCamera",
+    gateway: {
+      enabled: true,
+      url: "ws://100.65.65.32:18891/ws",
+      tokenEnv: "FACETIME_CANVAS_GATEWAY_TOKEN",
+    },
+    ingress: {
+      enabled: true,
+      host: "100.126.62.127",
+      port: 18795,
+      allowPeers: ["100.65.65.32"],
+    },
+  },
+}
+```
+
+Provision a paired `operator` device credential carrying `operator.sessions.read` with read access
+to the materialized `agent:main:main` session on the event Gateway. Set the paired device token in
+`FACETIME_CANVAS_GATEWAY_TOKEN` on the Mac and use the same local OpenClaw device identity that was
+paired. The client requests only `operator.sessions.read`, uses `sessions.messages.subscribe` in
+`narration` mode, and disconnects in group mode. `operator.read` also admits the subscription but
+grants broader read access. The observer doesn't use a shared Gateway token or escalate on failure.
+Use `wss://` for routes outside a trusted private network. The event Gateway's proxy must forward
+WebSocket upgrades on the configured path and preserve the Gateway's device-auth handshake.
+
+The rail can show work from the subscribed main session during the call. Narration mode strips tool
+arguments at the Gateway, so remote pills normally show tool names and timing. Local tool activity
+can add redacted targets. The realtime caller can ask `facetime_progress` for the latest observed
+consult activity. Group mode clears activity and privately shared documents, disables automatic
+voice updates, and requires `groupSafe: true` on incoming canvas commands.
+
+Set `FACETIME_CANVAS_TOKEN` on both hosts for the tailnet command listener. Run the package's
+`scripts/facetime-canvas` with `set_doc`, `patch`, `exec_js`, `viewport`, or `clear`. The CLI reads a
+JSON object from a file or stdin, up to 512 KiB. Override its endpoint with `FACETIME_CANVAS_URL`.
+Commands and documents are kept in call memory and cleared on hangup. `set_doc` replaces the
+canvas in an isolated frame, including its scripts and timers. The frame cannot read the activity
+rail. Its content security policy blocks network fetches and external resources. It permits data
+and blob images and media, and the redactor still applies to the submitted source.
+
+```sh
+printf '%s\n' '{"html":"<h1>Review queue</h1>","title":"Review queue","orientation":"landscape"}' |
+  scripts/facetime-canvas set_doc
+printf '%s\n' '{"ops":[{"op":"set_text","selector":"h1","text":"Checks complete"}]}' |
+  scripts/facetime-canvas patch
+scripts/facetime-canvas clear
+```

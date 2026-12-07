@@ -6,6 +6,7 @@ import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-ru
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { FACETIME_FEED_DEVICE_NAME, FACETIME_MIC_DEVICE_NAME } from "./audio-pump.js";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
+import type { FaceTimeCanvasHub } from "./canvas-hub.js";
 import { startFaceTimeChainedDriver } from "./chained-driver.js";
 import type { FaceTimeConfig } from "./config.js";
 import {
@@ -30,6 +31,7 @@ export function createFaceTimeCallControl(params: {
   captureBinary: string;
   videoCaptureBinary?: string;
   avatar?: FaceTimeAvatarSink;
+  canvas?: FaceTimeCanvasHub;
   isStopping: () => boolean;
   getHelperTopologyVersion: () => number;
 }) {
@@ -327,6 +329,7 @@ export function createFaceTimeCallControl(params: {
           captureBinary: params.captureBinary,
           videoCaptureBinary: params.videoCaptureBinary,
           avatar: params.avatar,
+          canvas: params.canvas,
           signal: call.lifecycleAbort.signal,
           async onHangupRequested() {
             if (!(await attemptCarrierHangup(call, "caller-requested-hangup"))) {

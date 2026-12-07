@@ -6,6 +6,7 @@ import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import { normalizeFaceTimeCallEvent } from "./call-events.js";
 import { normalizeFaceTimeParticipantsEvent } from "./call-participants.js";
+import type { FaceTimeCanvasHub } from "./canvas-hub.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig, type FaceTimeConfig } from "./config.js";
 import { installFaceTimeDriver } from "./driver-setup.js";
 import { resolveFaceTimeHelperEndpoint } from "./helper-endpoint.js";
@@ -71,6 +72,7 @@ export async function createFaceTimeRuntime(params: {
   logger: RuntimeLogger;
   pluginRoot: string;
   avatar?: FaceTimeAvatarSink;
+  canvas?: FaceTimeCanvasHub;
 }): Promise<FaceTimeRuntime> {
   const config = resolveFaceTimeConfig(params.config);
   if (!config.enabled) {
@@ -350,6 +352,7 @@ export async function createFaceTimeRuntime(params: {
     captureBinary,
     videoCaptureBinary,
     avatar: params.avatar,
+    canvas: params.canvas,
     isStopping: () => stopping,
     getHelperTopologyVersion: () => helperTopologyVersion,
   });

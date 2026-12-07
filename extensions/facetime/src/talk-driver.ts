@@ -20,6 +20,7 @@ import type { FaceTimeAvatarSink } from "./avatar-feed.js";
 import type { FaceTimeParticipantTracker } from "./call-participants.js";
 import { createFaceTimeCallTrace, toBoth } from "./call-trace.js";
 import { createCallerNoiseGate } from "./caller-noise-gate.js";
+import type { FaceTimeCanvasCall, FaceTimeCanvasHub } from "./canvas-hub.js";
 import type { FaceTimeConfig } from "./config.js";
 import { createFaceTimeInitialGreeting } from "./initial-greeting.js";
 import { resolveFaceTimeCallRecordsDir } from "./plugin-paths.js";
@@ -58,6 +59,7 @@ export async function startFaceTimeTalkDriver(params: {
   /** Present only when vision is enabled and the native video helper is installed. */
   videoCaptureBinary?: string;
   avatar?: FaceTimeAvatarSink;
+  canvas?: FaceTimeCanvasHub;
   signal?: AbortSignal;
   onHangupRequested: () => Promise<void>;
   onFailure?: (error: Error) => boolean | Promise<boolean>;
@@ -135,14 +137,13 @@ export async function startFaceTimeTalkDriver(params: {
   });
 
   const reportFailure = (error: Error): Promise<boolean> => {
-    if (failurePromise) {
-      return failurePromise;
-    }
-    failurePromise = Promise.resolve(params.onFailure?.(error)).then(
+    failurePromise ??= Promise.resolve(params.onFailure?.(error)).then(
       (safeToClose) => safeToClose !== false,
     );
     return failurePromise;
   };
+
+  let canvasCall: FaceTimeCanvasCall | undefined;
 
   const suspendMedia = async (reason = "suspended") => {
     if (suspendMediaPromise) {
@@ -161,6 +162,8 @@ export async function startFaceTimeTalkDriver(params: {
     mediaSuspendedDeferred.reject(mediaSuspensionError);
     interruptProviderConnect?.();
     consultController.abortForClose();
+    canvasCall?.close();
+    canvasCall = undefined;
     params.avatar?.setCallActive(false);
     // Capture stops reading frames now; its child exit joins after the audio path is safe.
     const visionStopped = vision?.stop();
@@ -211,11 +214,12 @@ export async function startFaceTimeTalkDriver(params: {
     return await closePromise;
   };
 
-  const remember = (input: TalkEventInput) => talk.emit(trace.talkEvent(input));
-  const ensureTurn = () => talk.ensureTurn({ payload: { callUUID: params.callUUID } }).turnId;
-  const finishOutputAudio = (reason: string) => {
-    talk.finishOutputAudio({ payload: { reason } });
+  const remember = (input: TalkEventInput) => {
+    canvasCall?.recordTool(input);
+    return talk.emit(trace.talkEvent(input));
   };
+  const ensureTurn = () => talk.ensureTurn({ payload: { callUUID: params.callUUID } }).turnId;
+  const finishOutputAudio = (reason: string) => talk.finishOutputAudio({ payload: { reason } });
   const endTurn = (reason: string) => talk.endTurn({ payload: { reason } }).ok;
   const queueReplies = params.config.realtime.interruption !== undefined;
   /** Puts the agent's speech into the call: the model's own audio, or a character's. */
@@ -262,6 +266,7 @@ export async function startFaceTimeTalkDriver(params: {
     remember,
     trace: (detail) => trace.event(detail),
     record: (detail) => trace.record(detail),
+    onGroupModeRequest: (on) => canvasCall?.setGroupMode(on),
   });
   const resetProviderContinuity = () => {
     modelMediaGeneration += 1;
@@ -294,6 +299,7 @@ export async function startFaceTimeTalkDriver(params: {
     close,
     onHangupRequested: params.onHangupRequested,
     avatar: params.avatar,
+    getCanvasCall: () => canvasCall,
   });
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
@@ -413,7 +419,9 @@ export async function startFaceTimeTalkDriver(params: {
         voice: catalog.voices.length > 0 && resolved.capabilities?.supportsToolCalls !== false,
         characterVoices: playback.characters.names,
         ...floor.tools(resolved.capabilities?.supportsToolCalls !== false),
+        canvas: params.canvas !== undefined && resolved.capabilities?.supportsToolCalls !== false,
       };
+      can.groupMode ||= can.canvas;
       // A voice change opens a second provider session and retires the first, so a session's
       // callbacks act only while it is the one the call speaks through. Until it is adopted, a
       // session reports to whoever opened it.
@@ -729,6 +737,7 @@ export async function startFaceTimeTalkDriver(params: {
       activated = true;
       trace.event("call audio active: the caller can hear the agent");
       params.avatar?.setCallActive(true);
+      canvasCall = params.canvas?.startCall(params.participants, consultController.pushProgress);
       initialGreeting.schedule();
     },
     suspendMedia,

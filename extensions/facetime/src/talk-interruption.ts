@@ -45,6 +45,7 @@ export function createFaceTimeInterruption(params: {
   getBridge: () => RealtimeVoiceBridgeSession | undefined;
   /** The caller can hear the agent, or a response of the agent is on its way. */
   agentSpeaking: () => boolean;
+  onGroupModeRequest?: (on: boolean) => void;
   ensureTurn: () => string;
   remember: (input: TalkEventInput) => void;
   trace: (detail: string) => void;
@@ -148,6 +149,7 @@ export function createFaceTimeInterruption(params: {
       let result: Record<string, unknown>;
       if (typeof asked === "boolean") {
         groupAsked = asked;
+        params.onGroupModeRequest?.(asked);
         params.trace(`group mode ${groupMode() ? "on" : "off"}`);
         result = {
           ok: true,

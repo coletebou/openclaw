@@ -22,6 +22,9 @@ it("packs the complete source runtime without native binaries or test fixtures",
   const files = packs[0]!.files.map((file) => file.path);
   const excluded = /(?:\.test\.ts$|\.dylib$|^native\/|^helper\/)/u;
   expect(files.filter((file) => excluded.test(file))).toEqual([]);
+  expect(files).toEqual(
+    expect.arrayContaining(["assets/canvas/shell.html", "scripts/facetime-canvas"]),
+  );
   const staged = tempDirs.make("openclaw-facetime-source-package-");
   for (const file of files) {
     const target = join(staged, file);

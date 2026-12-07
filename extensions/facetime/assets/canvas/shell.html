@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FaceTime Canvas</title>
+    <style>
+      :root {
+        --ft-safe-top: 13%;
+        --ft-safe-bottom: 26%;
+        color-scheme: dark;
+        font:
+          18px/1.35 -apple-system,
+          system-ui,
+          sans-serif;
+      }
+      :root[data-orientation="landscape"] {
+        --ft-safe-top: 7%;
+        --ft-safe-bottom: 12%;
+      }
+      body {
+        margin: 0;
+        background: transparent;
+        color: #f5f7fb;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #stage {
+        position: fixed;
+        inset: var(--ft-safe-top) 4% var(--ft-safe-bottom);
+        border: 2px solid #6d7f9d;
+        border-radius: 22px;
+        overflow: hidden;
+        background: #101725;
+      }
+      #stage[data-pip="corner"] {
+        clip-path: polygon(0 0, 100% 0, 100% 74%, 76% 74%, 76% 100%, 0 100%);
+      }
+      #stage iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+      }
+      #activity-rail {
+        position: fixed;
+        inset: auto 5% var(--ft-safe-bottom);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        align-items: flex-start;
+        pointer-events: none;
+        transition: opacity 240ms ease-out;
+      }
+      #activity-rail[data-docked] {
+        inset: var(--ft-safe-top) 5% auto;
+      }
+      body:has(#activity-rail[data-docked]:not([hidden])) #stage {
+        top: calc(var(--ft-safe-top) + 44px);
+      }
+      #activity-rail[data-docked] .pill:not(:last-child) {
+        display: none;
+      }
+      #activity-rail[data-fading] {
+        opacity: 0;
+      }
+      .pill {
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        max-width: 100%;
+        padding: 5px 12px;
+        border-radius: 22px;
+        border: 2px solid #607392;
+        background: #101725ed;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+      .label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .elapsed {
+        color: #d3dded;
+        font-variant-numeric: tabular-nums;
+      }
+      .mark {
+        flex: 0 0 0.9em;
+        text-align: center;
+      }
+      .mark.running {
+        box-sizing: border-box;
+        height: 0.9em;
+        border: 2px solid #6983ae;
+        border-top-color: #e8f4ff;
+        border-radius: 50%;
+        animation: spin 850ms linear infinite;
+      }
+      .mark.ok {
+        color: #8cebc0;
+      }
+      .mark.err {
+        color: #ffabae;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <section id="stage" hidden></section>
+    <section id="activity-rail" aria-label="Agent activity" hidden></section>
+    <script nonce="__FACETIME_CANVAS_NONCE__">
+      "use strict";
+      const nonce = document.currentScript.nonce;
+      const stage = document.querySelector("#stage");
+      const rail = document.querySelector("#activity-rail");
+      const pills = new Map();
+      let frame;
+      let docUrl;
+      let stagePort;
+      let stageRate = 0;
+      let viewport = "portrait";
+      let group = false;
+      let displayState;
+      let dirtyFrame;
+      let clock;
+      let retry;
+      let socket;
+
+      function lux(message) {
+        window.webkit?.messageHandlers?.lux?.postMessage(message);
+      }
+      function dirty() {
+        if (dirtyFrame === undefined) {
+          dirtyFrame = requestAnimationFrame(() => {
+            dirtyFrame = undefined;
+            lux({ type: "dirty" });
+          });
+        }
+      }
+      function display(running = [...pills.values()].some((pill) => pill.endedAt === null)) {
+        const visible = !stage.hidden || !rail.hidden;
+        const fps = Math.max(stageRate, running || rail.hasAttribute("data-fading") ? 15 : 0);
+        const key = `${visible}/${fps}`;
+        if (key !== displayState) {
+          displayState = key;
+          lux({ type: "visible", value: visible });
+          lux({ type: "fps", value: fps });
+        }
+      }
+      function orient(orientation) {
+        if (viewport !== orientation) {
+          viewport = orientation;
+          document.documentElement.dataset.orientation = orientation;
+          lux({ type: "orientation", value: orientation });
+        }
+      }
+      function clearActivity() {
+        clearTimeout(clock);
+        pills.clear();
+        rail.replaceChildren();
+        rail.hidden = true;
+        rail.removeAttribute("data-fading");
+        display();
+        dirty();
+      }
+      function tick() {
+        clearTimeout(clock);
+        const now = Date.now();
+        let lastEnd = 0;
+        let running = false;
+        for (const pill of pills.values()) {
+          running ||= pill.endedAt === null;
+          lastEnd = Math.max(lastEnd, pill.endedAt ?? 0);
+          const elapsed = `${(Math.max(0, (pill.endedAt ?? now) - pill.startedAt) / 1000).toFixed(1)}s`;
+          if (pill.elapsed.textContent !== elapsed) {
+            pill.elapsed.textContent = elapsed;
+            dirty();
+          }
+        }
+        const idle = now - lastEnd;
+        if (!running && idle >= 4240) {
+          clearActivity();
+          return;
+        }
+        const fading = !running && idle >= 4000;
+        if (rail.hasAttribute("data-fading") !== fading) {
+          rail.toggleAttribute("data-fading", fading);
+          dirty();
+        }
+        display(running);
+        clock = setTimeout(tick, running ? 250 : Math.max(1, (fading ? 4240 : 4000) - idle));
+      }
+      function upsert(message) {
+        const { id, tool, target, phase, startedAt, endedAt } = message;
+        let pill = pills.get(id);
+        if (!pill) {
+          const node = document.createElement("div");
+          const mark = document.createElement("span");
+          const label = document.createElement("span");
+          const elapsed = document.createElement("span");
+          node.className = "pill";
+          label.className = "label";
+          elapsed.className = "elapsed";
+          label.textContent =
+            target && target !== tool && !target.startsWith(`${tool} `)
+              ? `${tool} ${target}`
+              : target || tool;
+          node.append(mark, label, elapsed);
+          pill = { node, mark, elapsed };
+        }
+        Object.assign(pill, { startedAt, endedAt });
+        pill.mark.className = `mark ${phase}`;
+        pill.mark.textContent = phase === "ok" ? "✓" : phase === "err" ? "×" : "";
+        pills.delete(id);
+        pills.set(id, pill);
+        rail.append(pill.node);
+        if (pills.size > 5) {
+          const oldest = pills.keys().next().value;
+          pills.get(oldest).node.remove();
+          pills.delete(oldest);
+        }
+        rail.hidden = false;
+        tick();
+        dirty();
+      }
+
+      // This function runs in a sandbox without the shell's origin or WebSocket credential.
+      function loadStage() {
+        const ownNonce = document.currentScript.nonce;
+        const root = document.querySelector("main");
+        function run(source) {
+          const script = document.createElement("script");
+          script.nonce = ownNonce;
+          script.text = source;
+          root.append(script);
+          script.remove();
+        }
+        function patch(op) {
+          for (const node of root.querySelectorAll(op.selector)) {
+            switch (op.op) {
+              case "set_html":
+                node.innerHTML = op.html;
+                break;
+              case "set_text":
+                node.textContent = op.text;
+                break;
+              case "set_attr":
+                node.setAttribute(op.name, op.value);
+                break;
+              case "toggle_class":
+                if (op.force === undefined) node.classList.toggle(op.name);
+                else node.classList.toggle(op.name, op.force);
+                break;
+              case "set_style":
+                node.style.setProperty(op.name, op.value);
+                break;
+              case "append":
+                node.insertAdjacentHTML("beforeend", op.html);
+                break;
+              case "remove":
+                node.remove();
+                break;
+            }
+          }
+        }
+        window.addEventListener(
+          "message",
+          (event) => {
+            if (event.source !== parent || event.data !== "facetime-stage" || !event.ports[0])
+              return;
+            const port = event.ports[0];
+            const dirty = () => port.postMessage("dirty");
+            const observer = new MutationObserver(dirty);
+            observer.observe(root, {
+              subtree: true,
+              childList: true,
+              characterData: true,
+              attributes: true,
+            });
+            window.addEventListener("scroll", dirty, true);
+            document.addEventListener("load", dirty, true);
+            port.onmessage = ({ data }) => {
+              switch (data.type) {
+                case "stage.set_doc": {
+                  document.title = data.title;
+                  const doc = new DOMParser().parseFromString(data.html, "text/html");
+                  const scripts = [...doc.querySelectorAll("script")];
+                  for (const script of scripts) script.remove();
+                  root.replaceChildren(
+                    ...doc.head.querySelectorAll("style"),
+                    ...doc.body.childNodes,
+                  );
+                  for (const script of scripts) {
+                    if (!script.src && (!script.type || script.type === "text/javascript"))
+                      run(script.text);
+                  }
+                  break;
+                }
+                case "stage.patch":
+                  for (const op of data.ops) {
+                    try {
+                      patch(op);
+                    } catch {
+                      /* Invalid selectors leave the document intact. */
+                    }
+                  }
+                  break;
+                case "stage.exec_js":
+                  run(data.js);
+                  break;
+              }
+              dirty();
+            };
+          },
+          { once: true },
+        );
+      }
+
+      function disposeFrame() {
+        stagePort?.close();
+        stagePort = undefined;
+        frame?.remove();
+        frame = undefined;
+        if (docUrl) URL.revokeObjectURL(docUrl);
+        docUrl = undefined;
+      }
+      function clearStage() {
+        disposeFrame();
+        stageRate = 0;
+        stage.hidden = true;
+        rail.removeAttribute("data-docked");
+        orient("portrait");
+        display();
+        dirty();
+      }
+      function setDoc(message) {
+        disposeFrame();
+        const channel = new MessageChannel();
+        stagePort = channel.port1;
+        stagePort.onmessage = ({ data }) => {
+          if (data === "dirty") dirty();
+        };
+        const next = document.createElement("iframe");
+        next.setAttribute("sandbox", "allow-scripts");
+        next.referrerPolicy = "no-referrer";
+        next.title = message.title || "Shared canvas";
+        const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+        const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><style>html{color-scheme:dark;scroll-behavior:auto}body{margin:0;color:#f5f7fb;font:18px/1.45 system-ui,sans-serif}main{box-sizing:border-box;min-height:100vh;padding:16px}</style><main></main><script nonce="${nonce}">(${loadStage.toString()})();<\/script>`;
+        docUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        next.addEventListener(
+          "load",
+          () => {
+            if (frame === next)
+              next.contentWindow.postMessage("facetime-stage", "*", [channel.port2]);
+            else channel.port2.close();
+          },
+          { once: true },
+        );
+        // Commands queue on the port until the frame is ready, including reconnect replay.
+        stagePort.postMessage(message);
+        next.src = docUrl;
+        frame = next;
+        stage.dataset.pip = "corner";
+        stage.replaceChildren(next);
+        stage.hidden = false;
+        rail.setAttribute("data-docked", "");
+        stageRate = message.fps === "reactive" ? 0 : message.fps;
+        orient(message.orientation);
+        display();
+        dirty();
+      }
+      function dispatch(message) {
+        switch (message.type) {
+          case "privacy":
+            group = message.mode === "group";
+            if (group) clearActivity();
+            break;
+          case "activity.upsert":
+            if (!group) upsert(message);
+            break;
+          case "activity.clear":
+            clearActivity();
+            break;
+          case "stage.set_doc":
+            setDoc(message);
+            break;
+          case "stage.patch":
+          case "stage.exec_js":
+            stagePort?.postMessage(message);
+            break;
+          case "stage.viewport":
+            if (frame) {
+              stage.dataset.pip = message.pip;
+              orient(message.orientation);
+              dirty();
+            }
+            break;
+          case "stage.clear":
+            clearStage();
+            break;
+        }
+      }
+      function connect() {
+        const url = new URL("/facetime/canvas/ws", location.href);
+        url.protocol = "ws:";
+        url.search = location.search;
+        socket = new WebSocket(url);
+        socket.addEventListener("message", ({ data }) => dispatch(JSON.parse(data)));
+        socket.addEventListener("close", () => {
+          clearActivity();
+          clearStage();
+          retry = setTimeout(connect, 750);
+        });
+      }
+      window.addEventListener("pagehide", () => {
+        socket?.close();
+        clearTimeout(retry);
+      });
+      lux({ type: "orientation", value: viewport });
+      display();
+      connect();
+    </script>
+  </body>
+</html>

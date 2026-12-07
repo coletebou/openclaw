@@ -158,6 +158,33 @@
           "enabled": { "type": "boolean", "default": false }
         }
       },
+      "canvas": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean", "default": false },
+          "rendererBinary": { "type": "string" },
+          "gateway": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": { "type": "boolean", "default": false },
+              "url": { "type": "string" },
+              "tokenEnv": { "type": "string" }
+            }
+          },
+          "ingress": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": { "type": "boolean", "default": false },
+              "host": { "type": "string" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "allowPeers": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
       "callRecords": {
         "type": "object",
         "additionalProperties": false,

@@ -71,6 +71,38 @@ function registerPlugin(enabled?: boolean) {
 
 beforeEach(() => vi.clearAllMocks());
 
+it("registers the private canvas routes only when the plugin and canvas are enabled", () => {
+  for (const [enabled, canvasEnabled] of [
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    const routes: Array<{ path: string; auth: string; handleUpgrade?: unknown }> = [];
+    const api = createTestPluginApi({
+      rootDir: "/plugin",
+      pluginConfig: {
+        enabled,
+        ownerHandles: ["owner@example.com"],
+        canvas: { enabled: canvasEnabled },
+      },
+      registerHttpRoute: (route) => {
+        routes.push(route);
+      },
+    });
+    plugin.register!(api);
+    expect(
+      routes.map(({ path, auth, handleUpgrade }) => [path, auth, Boolean(handleUpgrade)]),
+    ).toEqual(
+      enabled && canvasEnabled
+        ? [
+            ["/facetime/canvas/shell.html", "plugin", false],
+            ["/facetime/canvas/ws", "plugin", true],
+          ]
+        : [],
+    );
+  }
+});
+
 it("serves status and installation remediation without runtime activation", async () => {
   const { request, toolFactory } = registerPlugin();
   await request("status", true, expect.objectContaining({ activation: "inactive" }));

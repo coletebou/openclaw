@@ -147,7 +147,10 @@ export function createFaceTimeParticipantTracker(params: {
   /** What a listener would have to react to: who is on the call, not how loud each one is. */
   const rosterKey = () =>
     joined()
-      .map((participant) => `${participant.id}\u0000${label(participant)}`)
+      .map(
+        (participant) =>
+          `${participant.id}\u0000${isOwner(participant)}\u0000${label(participant)}`,
+      )
       .join("\u0001");
 
   return {

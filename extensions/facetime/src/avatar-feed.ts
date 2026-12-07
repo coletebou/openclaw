@@ -12,6 +12,7 @@ import {
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { createVoiceLevelAnalyzer, VOICE_LEVEL_HOP_MS } from "./avatar-voice-level.js";
+import type { CanvasView } from "./canvas-stage.js";
 
 export const FACETIME_AVATAR_PATH = "/facetime/avatar";
 export const FACETIME_AVATAR_LOOP_PATH = `${FACETIME_AVATAR_PATH}/loop.mp4`;
@@ -104,7 +105,7 @@ export type FaceTimeAvatarSink = {
 
 // The page and feed carry no secrets, but they show when the agent is on a call and speaking.
 // Only a process on this Mac that connects straight to the Gateway may watch.
-function isLocalViewer(req: IncomingMessage): boolean {
+export function isDirectFaceTimeViewer(req: IncomingMessage): boolean {
   const forwarded = Object.keys(req.headers).some(
     (header) =>
       header === "forwarded" || header === "x-real-ip" || header.startsWith("x-forwarded-"),
@@ -128,6 +129,7 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
   const analyze = createVoiceLevelAnalyzer();
   const analyzeHeard = createVoiceLevelAnalyzer();
   let callActive = false;
+  let canvas: CanvasView | undefined;
   let thinking = false;
   let page: Promise<string> | undefined;
 
@@ -151,7 +153,7 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
 
   return {
     async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-      if (!isLocalViewer(req)) {
+      if (!isDirectFaceTimeViewer(req)) {
         res.writeHead(403, { "Content-Type": "text/plain" }).end("Forbidden");
         return true;
       }
@@ -179,7 +181,7 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
       return true;
     },
     handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-      if (!isLocalViewer(req)) {
+      if (!isDirectFaceTimeViewer(req)) {
         rejectWebSocketUpgrade(socket, { status: 403 });
         return true;
       }
@@ -211,8 +213,17 @@ export function createFaceTimeAvatarFeed(params: { pluginRoot: string }) {
             avatars: true,
           }),
         );
+        if (canvas) {
+          viewer.send(JSON.stringify(canvas));
+        }
       });
       return true;
+    },
+    setCanvas(this: void, view: CanvasView) {
+      if (canvas?.active !== view.active || canvas.orientation !== view.orientation) {
+        canvas = view;
+        broadcast(view);
+      }
     },
     sink: {
       setCallActive(active) {

@@ -13,12 +13,19 @@ import {
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { FaceTimeAvatarSink } from "./avatar-feed.js";
+import type { CanvasProgress, FaceTimeCanvasCall } from "./canvas-hub.js";
 import type { FaceTimeConfig } from "./config.js";
+import {
+  controlFaceTimeCanvas,
+  FACETIME_CANVAS_TOOL_NAME,
+  FACETIME_PROGRESS_TOOL_NAME,
+} from "./talk-canvas.js";
 import {
   AGENT_CONSULT_MESSAGE_PROVIDER,
   CONSULT_SYSTEM_PROMPT,
   FACETIME_AVATAR_TOOL_NAME,
   FACETIME_END_CALL_TOOL_NAME,
+  FACETIME_GROUP_MODE_TOOL_NAME,
 } from "./talk-driver-config.js";
 
 type PendingAgentConsult = {
@@ -29,6 +36,9 @@ type PendingAgentConsult = {
   terminalSubmitted: boolean;
   generation: number;
   abortController: AbortController;
+  startedAt: number;
+  progressReady: boolean;
+  latestProgress?: string;
 };
 
 export function createFaceTimeConsultController(params: {
@@ -52,6 +62,7 @@ export function createFaceTimeConsultController(params: {
   close: (reason: string) => Promise<void>;
   onHangupRequested: () => Promise<void>;
   avatar?: FaceTimeAvatarSink;
+  getCanvasCall?: () => FaceTimeCanvasCall | undefined;
 }) {
   const pending = new Map<string, PendingAgentConsult>();
   let hangupRequested = false;
@@ -60,6 +71,48 @@ export function createFaceTimeConsultController(params: {
     pending.get(consult.callId) === consult &&
     consult.generation === params.getGeneration() &&
     !params.isUnavailable();
+  let lastProgressAt = -Infinity;
+  const activeConsult = () =>
+    [...pending.values()].find(
+      (consult) => !consult.cancelRequested && !consult.terminalSubmitted && ownsConsult(consult),
+    );
+  const elapsedSec = (consult: PendingAgentConsult, now: number) =>
+    Math.max(0, Math.floor((now - consult.startedAt) / 1000));
+  const pushProgress = (progress: CanvasProgress | undefined) => {
+    const consult = activeConsult();
+    if (!consult) {
+      return;
+    }
+    if (!progress || params.getCanvasCall?.()?.isGroup() !== false) {
+      consult.latestProgress = undefined;
+      return;
+    }
+    const phase =
+      progress.phase === "running" ? "Running" : progress.phase === "ok" ? "Finished" : "Failed";
+    const line = `${phase} ${progress.tool}`;
+    consult.latestProgress = line;
+    const now = Date.now();
+    const bridge = params.getBridge();
+    if (
+      !consult.progressReady ||
+      now - lastProgressAt < 10_000 ||
+      !bridge?.bridge.supportsToolResultContinuation
+    ) {
+      return;
+    }
+    lastProgressAt = now;
+    void (async () => {
+      try {
+        await bridge.submitToolResult(
+          consult.callId,
+          { status: "working", progress: line, elapsedSec: elapsedSec(consult, now) },
+          { willContinue: true },
+        );
+      } catch {
+        params.logger.debug?.("[facetime] canvas progress could not be delivered");
+      }
+    })();
+  };
   const failDelivery = async (
     event: { callId: string; name: string; turnId?: string },
     error: unknown,
@@ -243,6 +296,39 @@ export function createFaceTimeConsultController(params: {
       );
       return;
     }
+    const canvas = params.getCanvasCall?.();
+    if (canvas && event.name === FACETIME_PROGRESS_TOOL_NAME) {
+      const consult = activeConsult();
+      const result = canvas.isGroup()
+        ? { status: "working" }
+        : consult
+          ? {
+              status: "working",
+              progress: consult.latestProgress ?? "Working",
+              elapsedSec: elapsedSec(consult, Date.now()),
+            }
+          : { status: "idle" };
+      await answerDirectly(event, result, false);
+      return;
+    }
+    if (canvas && event.name === FACETIME_CANVAS_TOOL_NAME) {
+      await answerDirectly(event, controlFaceTimeCanvas(canvas, event.args), false);
+      return;
+    }
+    if (canvas && event.name === FACETIME_GROUP_MODE_TOOL_NAME) {
+      const on = (event.args as { on?: unknown } | undefined)?.on;
+      if (typeof on === "boolean") {
+        canvas.setGroupMode(on);
+      }
+      await answerDirectly(
+        event,
+        typeof on === "boolean"
+          ? { ok: true, groupMode: canvas.isGroup() }
+          : { ok: false, error: "on must be true or false" },
+        false,
+      );
+      return;
+    }
     if (event.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       await submitToolError(event, `Tool "${event.name}" not available`);
       return;
@@ -260,6 +346,8 @@ export function createFaceTimeConsultController(params: {
       terminalSubmitted: false,
       generation: params.getGeneration(),
       abortController: new AbortController(),
+      startedAt: Date.now(),
+      progressReady: false,
     };
     pending.set(callId, consult);
     params.remember({
@@ -276,7 +364,10 @@ export function createFaceTimeConsultController(params: {
       payload: { name: event.name, status: "working" },
     });
     const bridge = params.getBridge();
-    if (bridge?.bridge.supportsToolResultContinuation) {
+    if (bridge?.bridge.supportsToolResultContinuation && !canvas?.isGroup()) {
+      if (canvas) {
+        lastProgressAt = Date.now();
+      }
       try {
         await bridge.submitToolResult(
           callId,
@@ -296,6 +387,7 @@ export function createFaceTimeConsultController(params: {
         return;
       }
     }
+    consult.progressReady = true;
     const deliverResult = async (result: unknown, backendError?: string) => {
       if (!ownsConsult(consult) || consult.cancelRequested) {
         return;
@@ -364,5 +456,5 @@ export function createFaceTimeConsultController(params: {
       },
     );
   };
-  return { abortForClose, handleToolCall };
+  return { abortForClose, handleToolCall, pushProgress };
 }
