@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { normalizeCompatibilityConfig } from "../doctor-contract-api.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig } from "../src/config.js";
 
+it("opts into local helper verification only with an exact Apple team ID", () => {
+  expect(resolveFaceTimeConfig({}).helper.trustedTeamId).toBeUndefined();
+  expect(
+    resolveFaceTimeConfig({ helper: { trustedTeamId: "ABCDE12345" } }).helper.trustedTeamId,
+  ).toBe("ABCDE12345");
+  for (const trustedTeamId of ["", "abcde12345", "ABCDE1234", "ABCDE12345\n", 1234567890, null]) {
+    expect(() => resolveFaceTimeConfig({ helper: { trustedTeamId } })).toThrow(
+      "helper.trustedTeamId must be 10 uppercase alphanumeric characters",
+    );
+  }
+});
+
 describe("facetime config", () => {
   it("defaults omitted policy to owner without exposing a helper endpoint", () => {
     const config = resolveFaceTimeConfig({ ownerHandles: ["mailto:omar@example.com"] });

@@ -37,6 +37,29 @@ describe("plugin paths", () => {
     await expect(inspectFaceTimeNativePackage()).resolves.toBe(false);
   });
 
+  it("uses configured signing verification for native package readiness", async () => {
+    const runCommandWithTimeout = vi
+      .fn()
+      .mockResolvedValueOnce({ code: 0, stdout: "local\n", stderr: "" })
+      .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "signature verification failed" });
+    const options = {
+      pluginRoot: "/tmp/facetime",
+      trustedTeamId: "ABCDE12345",
+      runCommandWithTimeout,
+    };
+    await expect(inspectFaceTimeNativePackage(options)).resolves.toBe(true);
+    await expect(inspectFaceTimeNativePackage(options)).resolves.toBe(false);
+    expect(runCommandWithTimeout).toHaveBeenLastCalledWith(
+      [
+        "/bin/bash",
+        "/tmp/facetime/scripts/verify-native-helper.sh",
+        "--report-signing",
+        `${homebrewDir}/FaceTimeHelper.dylib`,
+      ],
+      { timeoutMs: 120_000, env: { OPENCLAW_FACETIME_TRUSTED_TEAM_ID: "ABCDE12345" } },
+    );
+  });
+
   it("rejects an incompatible native protocol", async () => {
     vi.mocked(readFile).mockImplementation(async (path) =>
       typeof path === "string" && path.endsWith("native-protocol.env")
@@ -48,17 +71,29 @@ describe("plugin paths", () => {
     );
   });
 
-  it("stages and validates the installed injected helper", async () => {
-    const runCommandWithTimeout = vi.fn().mockResolvedValue({ code: 0, stdout: "", stderr: "" });
-    await expect(
-      ensureHelperArtifacts({
-        pluginRoot: "/tmp/facetime",
-        runCommandWithTimeout: runCommandWithTimeout as never,
-      }),
-    ).resolves.toMatchObject({ buildId: "b".repeat(64), ipcKey: "b".repeat(64) });
-    expect(runCommandWithTimeout).toHaveBeenCalledWith(
-      ["/bin/bash", "/tmp/facetime/scripts/stage-helper.sh", "--if-needed"],
-      { timeoutMs: 120_000 },
-    );
-  });
+  it.each([undefined, "ABCDE12345"])(
+    "stages the helper with configured team %s",
+    async (trustedTeamId) => {
+      const warning = "Warning: accepting locally signed FaceTime helper (team ABCDE12345)";
+      const runCommandWithTimeout = vi.fn().mockResolvedValue({
+        code: 0,
+        stdout: "",
+        stderr: trustedTeamId ? `${warning}\n` : "",
+      });
+      const logger = { warn: vi.fn() };
+      await expect(
+        ensureHelperArtifacts({
+          pluginRoot: "/tmp/facetime",
+          runCommandWithTimeout,
+          trustedTeamId,
+          logger,
+        }),
+      ).resolves.toMatchObject({ buildId: "b".repeat(64), ipcKey: "b".repeat(64) });
+      expect(runCommandWithTimeout).toHaveBeenCalledWith(
+        ["/bin/bash", "/tmp/facetime/scripts/stage-helper.sh", "--if-needed"],
+        { timeoutMs: 120_000, env: { OPENCLAW_FACETIME_TRUSTED_TEAM_ID: trustedTeamId ?? "" } },
+      );
+      expect(logger.warn.mock.calls).toEqual(trustedTeamId ? [[`[facetime] ${warning}`]] : []);
+    },
+  );
 });

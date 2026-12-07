@@ -124,7 +124,30 @@ it("aborts and joins in-flight LLDB injection before stop completes", async () =
   await vi.advanceTimersByTimeAsync(6_000);
   await supervisor.stop();
   expect(injectionSignal?.aborted).toBe(true);
-  expect(run.mock.calls[0]?.[1]).toMatchObject({ killProcessTree: true });
+  expect(run.mock.calls[0]?.[1]).toMatchObject({
+    env: { OPENCLAW_FACETIME_TRUSTED_TEAM_ID: "" },
+    killProcessTree: true,
+  });
+});
+
+it("uses the configured team for injection and forwards its local signing warning", async () => {
+  const trustedTeamId = "ABCDE12345";
+  const warning = `Warning: accepting locally signed FaceTime helper (team ${trustedTeamId})`;
+  supervisor = new FaceTimeHelperSupervisor({
+    pluginRoot: "/tmp/facetime",
+    logger,
+    trustedTeamId,
+    runCommandWithTimeout: run,
+    connectedBundles: () => bundles,
+  });
+  run.mockResolvedValue(commandResult({ stderr: `${warning}\n` }));
+  supervisor.start();
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(run).toHaveBeenCalledWith(
+    ["/bin/bash", "/tmp/facetime/scripts/inject-helper.sh", "--app", "FaceTime"],
+    expect.objectContaining({ env: { OPENCLAW_FACETIME_TRUSTED_TEAM_ID: trustedTeamId } }),
+  );
+  expect(logger.warn.mock.calls).toEqual([[`[facetime] ${warning}`]]);
 });
 
 it("waits for a slow helper instead of loading a second copy into the same FaceTime", async () => {

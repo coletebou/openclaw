@@ -34,8 +34,8 @@ openclaw gateway restart
 - `src/audio-pump.ts` owns bounded native capture, SoX playback, and child
   teardown.
 - `openclaw/openclaw-facetime` owns the native process tap and injected helper.
-  This plugin validates native protocol version 1, the exact OpenClaw
-  Foundation Developer ID identity, and Apple notarization before activation.
+  This plugin validates native protocol version 1 and verifies the helper
+  signature before activation.
 - `src/talk-driver.ts` owns provider response/tool generations and exact agent
   consult cancellation; `src/talk-response-playback.ts` follows the response the
   caller is hearing on the call's media clock.
@@ -63,6 +63,18 @@ Gateway handoff, and unproven shutdown escalate before local suppression is
 released.
 
 ## Configuration
+
+`helper.trustedTeamId` is an optional Apple Team ID for locally signed native
+helpers. It takes exactly 10 uppercase letters or digits and has no default.
+The released helper uses the OpenClaw Foundation Developer ID and requires
+Apple notarization. With a trusted team configured, the plugin also accepts a
+local helper when strict signature verification confirms an Apple trust anchor
+and that exact team in the signing certificate. The local path skips
+notarization, emits a warning, and shows the team ID in preflight.
+
+```bash
+openclaw config set plugins.entries.facetime.config.helper.trustedTeamId ABCDE12345
+```
 
 `ownerHandles` is the only caller list. Every accepted identity receives owner
 authority. `realtime.toolPolicy` is one of `safe-read-only`, `owner`, or `none`;

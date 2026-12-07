@@ -45,7 +45,10 @@ mkdir -p "${staged_dir}" "${auth_dir}"
 "${repo_root}/scripts/ensure-helper-ipc-key.sh" >/dev/null
 if [[ "${1:-}" == "--if-needed" && -f "${staged_dylib}" && -f "${build_stamp_file}" &&
       "$(tr -d '[:space:]' < "${build_stamp_file}")" == "${source_hash}" ]] &&
-   "${repo_root}/scripts/verify-native-helper.sh" "${staged_dylib}" >/dev/null 2>&1; then
+   signing_warning="$("${repo_root}/scripts/verify-native-helper.sh" "${staged_dylib}" 2>&1 >/dev/null)"; then
+  if [[ -n "${OPENCLAW_FACETIME_TRUSTED_TEAM_ID:-}" && -n "${signing_warning}" ]]; then
+    printf '%s\n' "${signing_warning}" >&2
+  fi
   echo "${staged_dylib}"
   exit 0
 fi

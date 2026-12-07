@@ -114,6 +114,8 @@ export async function createFaceTimeRuntime(params: {
   }
   const { buildId: helperBuildId, ipcKey: helperIpcKey } = await ensureHelperArtifacts({
     pluginRoot: params.pluginRoot,
+    logger: params.logger,
+    trustedTeamId: config.helper.trustedTeamId,
     runCommandWithTimeout: params.runtime.system.runCommandWithTimeout,
   });
   let stopping = false;
@@ -121,6 +123,7 @@ export async function createFaceTimeRuntime(params: {
   const helperSupervisor = new FaceTimeHelperSupervisor({
     pluginRoot: params.pluginRoot,
     logger: params.logger,
+    trustedTeamId: config.helper.trustedTeamId,
     runCommandWithTimeout: params.runtime.system.runCommandWithTimeout,
     connectedBundles: () => helper.connectedHelperBundles,
   });
@@ -393,6 +396,7 @@ export async function createFaceTimeRuntime(params: {
   const runPreflight = async (): Promise<FaceTimePreflightResult> =>
     await runFaceTimePreflight({
       config,
+      pluginRoot: params.pluginRoot,
       fullConfig: params.fullConfig,
       runtime: params.runtime,
       helperConnected: helper.connectedSockets > 0,

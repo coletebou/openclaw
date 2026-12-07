@@ -204,7 +204,12 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
 
     registerGateway("facetime.status", "operator.read", getStatus);
     registerGateway("facetime.setup", "operator.admin", async () => {
-      const nativePackageReady = await inspectFaceTimeNativePackage();
+      const nativeHelper = {
+        pluginRoot,
+        runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
+        trustedTeamId: config.helper.trustedTeamId,
+      };
+      const nativePackageReady = await inspectFaceTimeNativePackage(nativeHelper);
       if (!nativePackageReady) {
         return await runFaceTimeSetup({
           config,
@@ -219,7 +224,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
       } catch (runtimeError) {
         return await runFaceTimeSetup({
           config,
-          nativePackageReady: await inspectFaceTimeNativePackage(),
+          nativePackageReady: await inspectFaceTimeNativePackage(nativeHelper),
           pluginRoot,
           runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
           runtimeError: formatErrorMessage(runtimeError),

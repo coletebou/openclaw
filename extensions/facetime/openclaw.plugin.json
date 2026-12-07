@@ -19,6 +19,17 @@
     "additionalProperties": false,
     "properties": {
       "enabled": { "type": "boolean", "default": true },
+      "helper": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trustedTeamId": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{10}$",
+            "description": "Optional Apple Team ID for locally signed FaceTime helpers. Helpers strictly verified for this team do not require notarization."
+          }
+        }
+      },
       "ownerHandles": {
         "type": "array",
         "items": { "type": "string" },
@@ -197,6 +208,7 @@
   },
   "uiHints": {
     "enabled": { "label": "Enable FaceTime Voice" },
+    "helper.trustedTeamId": { "label": "Trusted Local Helper Team ID", "advanced": true },
     "ownerHandles": {
       "label": "Owner FaceTime Handles",
       "help": "Only these handles may place or receive bridged calls. Every listed handle receives authenticated owner privileges."

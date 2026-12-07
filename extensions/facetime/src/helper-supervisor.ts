@@ -4,6 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { DIAL_BUNDLES } from "./helper-results.js";
+import { faceTimeNativeHelperEnv, logFaceTimeHelperSigningWarning } from "./plugin-paths.js";
 
 type FaceTimeHelperTarget = "FaceTime";
 
@@ -25,6 +26,7 @@ export type FaceTimeHelperSupervisorStatus = HelperSupervisorTargetState[];
 type HelperSupervisorParams = {
   pluginRoot: string;
   logger: RuntimeLogger;
+  trustedTeamId?: string;
   runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];
   connectedBundles: () => string[];
 };
@@ -270,6 +272,7 @@ export class FaceTimeHelperSupervisor {
         ["/bin/bash", script, "--app", target],
         {
           timeoutMs: 120_000,
+          env: faceTimeNativeHelperEnv(this.params.trustedTeamId),
           signal: this.#abortController.signal,
           killProcessTree: true,
         },
@@ -280,6 +283,7 @@ export class FaceTimeHelperSupervisor {
       if (result.code !== 0) {
         throw new Error(result.stderr || result.stdout || `exit ${result.code}`);
       }
+      logFaceTimeHelperSigningWarning(this.params.logger, result.stderr, this.params.trustedTeamId);
       const injectedProcessId = Number(INJECTED_PROCESS_ID.exec(result.stdout)?.[1]);
       state.injectedProcessId = injectedProcessId > 0 ? injectedProcessId : undefined;
       state.lastError = undefined;

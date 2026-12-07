@@ -63,7 +63,7 @@
   "scripts": {
     "install:driver": "bash scripts/install-driver.sh",
     "uninstall:driver": "bash scripts/install-driver.sh --uninstall",
-    "inject:helper": "bash scripts/inject-helper.sh",
+    "inject:helper": "bash scripts/inject-helper.sh --from-config",
     "inject:helper:terminal": "bash scripts/inject-helper-terminal.sh"
   },
   "dependencies": {

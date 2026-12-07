@@ -22,7 +22,7 @@ export async function inspectFaceTimeStaticStatus(params: {
   runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];
 }): Promise<FaceTimeStaticStatus> {
   const [artifacts, driver] = await Promise.all([
-    inspectFaceTimeArtifacts(),
+    inspectFaceTimeArtifacts({ ...params, trustedTeamId: params.config.helper.trustedTeamId }),
     inspectFaceTimeDriver(params).then(
       (status) => ({ status }),
       (error: unknown) => ({ error: formatErrorMessage(error) }),

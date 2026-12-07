@@ -341,12 +341,20 @@ function resolveCanvas(value: unknown) {
 
 export function resolveFaceTimeConfig(input: unknown) {
   const raw = asRecord(input);
+  const trustedTeamId = asRecord(raw.helper).trustedTeamId;
+  if (
+    trustedTeamId !== undefined &&
+    (typeof trustedTeamId !== "string" || !/^[A-Z0-9]{10}$/u.test(trustedTeamId))
+  ) {
+    throw new Error("helper.trustedTeamId must be 10 uppercase alphanumeric characters");
+  }
   const realtime = asRecord(raw.realtime);
   if (typeof realtime.instructions === "string" && realtime.instructions.length > 4000) {
     throw new Error("realtime.instructions must not exceed 4000 characters");
   }
   return {
     enabled: asBoolean(raw.enabled) ?? true,
+    helper: { trustedTeamId },
     ownerHandles: normalizeTrimmedStringList(raw.ownerHandles),
     realtime: {
       provider: normalizeOptionalString(realtime.provider),

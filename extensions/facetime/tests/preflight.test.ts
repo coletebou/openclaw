@@ -43,6 +43,7 @@ function preflight({
   output = defaults.output,
   profiler = audioProfile(["OpenClaw-Mic", "OpenClaw-Feed"]),
   runningApp = "FaceTime",
+  helperSigning,
   ...overrides
 }: Partial<Parameters<typeof runFaceTimePreflight>[0]> & {
   output?: typeof defaults.output;
@@ -50,6 +51,7 @@ function preflight({
   available?: boolean;
   apiKey?: unknown;
   runningApp?: "FaceTime" | "Phone";
+  helperSigning?: "local" | "foundation";
 } = {}) {
   const responses = new Map([
     ["/bin/test", commandResult()],
@@ -57,22 +59,33 @@ function preflight({
     ["--default-devices", commandResult(JSON.stringify({ ...defaults, output }))],
     ["--check", commandResult("", "capture ready")],
   ]);
-  const runCommandWithTimeout = vi.fn(async (argv: string[]) => {
-    if (!available) {
-      return commandResult("", "ENOENT", 1);
-    }
-    if (argv[0] === "/usr/bin/pgrep") {
-      return argv[2] === runningApp ? commandResult("123\n") : commandResult("", "", 1);
-    }
-    const response = responses.get(argv[0] ?? "") ?? responses.get(argv.at(-1) ?? "");
-    if (!response) {
-      throw new Error(`unexpected command: ${argv.join(" ")}`);
-    }
-    return response;
-  });
+  const runCommandWithTimeout = vi.fn(
+    async (argv: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      if (!available) {
+        return commandResult("", "ENOENT", 1);
+      }
+      if (argv[0] === "/usr/bin/pgrep") {
+        return argv[2] === runningApp ? commandResult("123\n") : commandResult("", "", 1);
+      }
+      if (argv[1] === "/plugin/scripts/verify-native-helper.sh") {
+        return helperSigning &&
+          argv[2] === "--report-signing" &&
+          argv[3]?.endsWith("/FaceTimeHelper.dylib") &&
+          options.env?.OPENCLAW_FACETIME_TRUSTED_TEAM_ID === "ABCDE12345"
+          ? commandResult(helperSigning)
+          : commandResult("", "certificate diagnostic", 1);
+      }
+      const response = responses.get(argv[0] ?? "") ?? responses.get(argv.at(-1) ?? "");
+      if (!response) {
+        throw new Error(`unexpected command: ${argv.join(" ")}`);
+      }
+      return response;
+    },
+  );
 
   return runFaceTimePreflight({
     config: available ? config({ realtime: { providers: { openai: { apiKey } } } }) : config(),
+    pluginRoot: "/plugin",
     fullConfig: {},
     runtime: { system: { runCommandWithTimeout } } as never,
     helperConnected: available,
@@ -87,6 +100,26 @@ it.each([true, false])("reports readiness with dependencies=%s", async (availabl
   expect(result.currentAudioDefaults).toEqual(available ? defaults : undefined);
   expect(result.checks).toHaveLength(8);
   expect(result.checks.every((check) => check.ok === available && check.required)).toBe(true);
+});
+
+it.each([
+  ["local", true, "Locally signed helper (team ABCDE12345)"],
+  ["foundation", true, "OpenClaw Foundation signature and notarization verified"],
+  [undefined, false, "Staged helper failed signature verification"],
+] as const)("reports signature verification with result %s", async (helperSigning, ok, message) => {
+  const result = await preflight({
+    config: config({
+      helper: { trustedTeamId: "ABCDE12345" },
+      realtime: { providers: { openai: { apiKey: "test-api-key" } } },
+    }),
+    helperSigning,
+  });
+  expect(result.checks.find((check) => check.id === "helper-signing")).toMatchObject({
+    ok,
+    required: true,
+    message,
+  });
+  expect(result.ok).toBe(ok);
 });
 
 afterEach(() => vi.unstubAllEnvs());

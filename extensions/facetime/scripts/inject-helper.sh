@@ -5,12 +5,20 @@ staged_macabi="${HOME}/Library/Containers/com.apple.FaceTime/Data/tmp/FaceTimeHe
 target_app="${FACETIME_HELPER_APP:-FaceTime}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+if [[ "${1:-}" == "--from-config" ]]; then
+  shift
+  export OPENCLAW_FACETIME_TRUSTED_TEAM_ID=""
+  if configured_team="$(openclaw config get plugins.entries.facetime.config.helper.trustedTeamId 2>/dev/null)"; then
+    export OPENCLAW_FACETIME_TRUSTED_TEAM_ID="${configured_team}"
+  fi
+fi
+
 if [[ "${1:-}" == "--app" ]]; then
   target_app="${2:-}"
   shift 2
 fi
 if [[ $# -gt 0 ]]; then
-  echo "Usage: $0 [--app FaceTime]" >&2
+  echo "Usage: $0 [--from-config] [--app FaceTime]" >&2
   exit 2
 fi
 
@@ -101,6 +109,10 @@ mkdir -p "${target_tmp}"
 unique_dylib="${target_tmp}/FaceTimeHelper-$(date +%Y%m%d%H%M%S)-$$.dylib"
 cp "${dylib}" "${unique_dylib}"
 dylib="${unique_dylib}"
+if ! "${repo_root}/scripts/verify-native-helper.sh" "${dylib}"; then
+  rm -f "${dylib}"
+  exit 1
+fi
 ipc_key_file="${HOME}/Library/Application Support/OpenClaw/FaceTime/helper-ipc-key"
 auth_sidecar="${dylib}.auth"
 lldb_pid=""

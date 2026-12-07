@@ -6,6 +6,7 @@ import { FACETIME_FEED_DEVICE_NAME, FACETIME_MIC_DEVICE_NAME } from "./audio-pum
 import { describeFaceTimeChainedStages } from "./chained-probe.js";
 import { firstLine } from "./command-output.js";
 import type { FaceTimeConfig } from "./config.js";
+import { inspectStagedFaceTimeHelperSigning } from "./plugin-paths.js";
 import { agentIdFromSessionKey, resolveFaceTimeRealtimeProvider } from "./talk-driver-config.js";
 
 type AudioDeviceDescription = {
@@ -112,6 +113,7 @@ function findPhysicalOutputProblem(
 
 export async function runFaceTimePreflight(params: {
   config: FaceTimeConfig;
+  pluginRoot: string;
   fullConfig: OpenClawConfig;
   runtime: PluginRuntime;
   helperConnected: boolean;
@@ -128,6 +130,25 @@ export async function runFaceTimePreflight(params: {
       ? "helper connected"
       : "no authenticated helper connected on the local UID-derived endpoint",
   });
+
+  const { trustedTeamId } = params.config.helper;
+  if (trustedTeamId) {
+    const signing = await inspectStagedFaceTimeHelperSigning({
+      pluginRoot: params.pluginRoot,
+      runCommandWithTimeout,
+      trustedTeamId,
+    });
+    pushCheck(checks, {
+      id: "helper-signing",
+      label: "FaceTime helper signature",
+      ok: signing !== undefined,
+      message: signing
+        ? signing === "local"
+          ? `Locally signed helper (team ${trustedTeamId})`
+          : "OpenClaw Foundation signature and notarization verified"
+        : "Staged helper failed signature verification",
+    });
+  }
 
   const executable = await runCommandWithTimeout(["/bin/test", "-x", params.captureBinary], {
     timeoutMs: 5_000,

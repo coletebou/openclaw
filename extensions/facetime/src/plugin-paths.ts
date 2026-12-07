@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 
 const NATIVE_PROTOCOL = "NATIVE_PROTOCOL_VERSION=1";
 const NATIVE_DIRS = [
@@ -10,6 +10,29 @@ const NATIVE_DIRS = [
   "/usr/local/opt/openclaw-facetime/libexec",
 ] as const;
 const INSTALL_COMMAND = "brew install openclaw/tap/openclaw-facetime";
+
+type NativeHelperOptions = {
+  pluginRoot: string;
+  runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];
+  trustedTeamId?: string;
+};
+
+export function faceTimeNativeHelperEnv(trustedTeamId?: string): NodeJS.ProcessEnv {
+  return { OPENCLAW_FACETIME_TRUSTED_TEAM_ID: trustedTeamId ?? "" };
+}
+
+export function logFaceTimeHelperSigningWarning(
+  logger: Pick<RuntimeLogger, "warn">,
+  stderr: string,
+  trustedTeamId?: string,
+): void {
+  if (trustedTeamId) {
+    const warning = `Warning: accepting locally signed FaceTime helper (team ${trustedTeamId})`;
+    if (stderr.split("\n").includes(warning)) {
+      logger.warn(`[facetime] ${warning}`);
+    }
+  }
+}
 
 function resolveHelperDylib(): string {
   return resolve(
@@ -32,7 +55,11 @@ export function resolveFaceTimeCallRecordsDir(): string {
   return resolve(homedir(), "Library", "Application Support", "OpenClaw", "FaceTime", "calls");
 }
 
-async function resolveNativeInstall(): Promise<{ buildId: string; capture: string }> {
+async function resolveNativeInstall(): Promise<{
+  buildId: string;
+  capture: string;
+  helper: string;
+}> {
   for (const directory of NATIVE_DIRS) {
     const capture = resolve(directory, "facetime-audio-capture");
     const helper = resolve(directory, "FaceTimeHelper.dylib");
@@ -47,7 +74,7 @@ async function resolveNativeInstall(): Promise<{ buildId: string; capture: strin
       if (!/^[\da-f]{64}$/u.test(buildId) || protocol !== NATIVE_PROTOCOL) {
         continue;
       }
-      return { buildId, capture };
+      return { buildId, capture, helper };
     } catch {
       // Try the other supported Homebrew prefix.
     }
@@ -55,14 +82,41 @@ async function resolveNativeInstall(): Promise<{ buildId: string; capture: strin
   throw new Error(`Compatible FaceTime native helpers are not installed. Run: ${INSTALL_COMMAND}`);
 }
 
-export async function inspectFaceTimeNativePackage(): Promise<boolean> {
+async function inspectHelperSigning(
+  options: NativeHelperOptions,
+  helper: string,
+): Promise<"foundation" | "local" | undefined> {
+  const script = resolve(options.pluginRoot, "scripts", "verify-native-helper.sh");
+  const result = await options
+    .runCommandWithTimeout(["/bin/bash", script, "--report-signing", helper], {
+      timeoutMs: 120_000,
+      env: faceTimeNativeHelperEnv(options.trustedTeamId),
+    })
+    .catch(() => undefined);
+  if (result?.code === 0) {
+    const signing = result.stdout.trim();
+    if (signing === "foundation" || (signing === "local" && options.trustedTeamId)) {
+      return signing;
+    }
+  }
+  return undefined;
+}
+
+export async function inspectStagedFaceTimeHelperSigning(options: NativeHelperOptions) {
+  return await inspectHelperSigning(options, resolveHelperDylib());
+}
+
+export async function inspectFaceTimeNativePackage(
+  options?: NativeHelperOptions,
+): Promise<boolean> {
   return await resolveNativeInstall().then(
-    () => true,
+    async ({ helper }) =>
+      !options?.trustedTeamId || Boolean(await inspectHelperSigning(options, helper)),
     () => false,
   );
 }
 
-export async function inspectFaceTimeArtifacts() {
+export async function inspectFaceTimeArtifacts(options: NativeHelperOptions) {
   const readable = async (file: string, mode: number) => {
     try {
       await access(file, mode);
@@ -96,8 +150,10 @@ export async function inspectFaceTimeArtifacts() {
     stagedHelperDylibs,
     cachedDriver,
   ] = await Promise.all([
-    inspectFaceTimeNativePackage(),
-    readable(resolveHelperDylib(), constants.R_OK),
+    inspectFaceTimeNativePackage(options),
+    options.trustedTeamId
+      ? inspectStagedFaceTimeHelperSigning(options).then(Boolean)
+      : readable(resolveHelperDylib(), constants.R_OK),
     readable(resolveHelperStateFile("helper-ipc-key"), constants.R_OK),
     readable(resolveHelperStateFile("helper-build.sha256"), constants.R_OK),
     countHelpers(helperTempDir),
@@ -142,20 +198,21 @@ export async function resolveVideoCaptureBinary(): Promise<string | undefined> {
   }
 }
 
-export async function ensureHelperArtifacts(params: {
-  pluginRoot: string;
-  runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];
-}): Promise<{ buildId: string; ipcKey: string }> {
+export async function ensureHelperArtifacts(
+  params: NativeHelperOptions & { logger: Pick<RuntimeLogger, "warn"> },
+): Promise<{ buildId: string; ipcKey: string }> {
   const installation = await resolveNativeInstall();
   const stageScript = resolve(params.pluginRoot, "scripts", "stage-helper.sh");
   const result = await params.runCommandWithTimeout(["/bin/bash", stageScript, "--if-needed"], {
     timeoutMs: 120_000,
+    env: faceTimeNativeHelperEnv(params.trustedTeamId),
   });
   if (result.code !== 0) {
     throw new Error(
       `FaceTime native helper staging failed: ${result.stderr || result.stdout || `exit ${result.code}`}`,
     );
   }
+  logFaceTimeHelperSigningWarning(params.logger, result.stderr, params.trustedTeamId);
   await access(resolveHelperDylib(), constants.R_OK);
   const ipcKey = (await readFile(resolveHelperStateFile("helper-ipc-key"), "utf8")).trim();
   const stagedBuildId = (
