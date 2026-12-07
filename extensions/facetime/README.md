@@ -153,10 +153,11 @@ third-party notices, and their signing pipeline live in
 The canvas adds an activity rail and a shared document over the LuxCamera avatar. The Gateway
 starts `LuxCamera canvas` when call media becomes active and stops it on hangup. For orientation
 changes, enable the existing avatar feed (`avatar.enabled`). The renderer uses the canvas shell on
-loopback and receives a fresh access token per Gateway start. Calls with an unknown roster or
-anyone other than a single configured owner start in group privacy mode.
+loopback and receives a fresh access token per Gateway start. Redacted activity and the shared
+document are visible by default on every call, including group calls and calls with an unknown
+roster.
 
-All canvas networking is opt-in. This plugin config enables the loopback canvas, the private-call
+All canvas networking is opt-in. This plugin config enables the loopback canvas, the call
 Gateway subscription, and the optional tailnet command listener.
 
 ```json5
@@ -187,7 +188,7 @@ Provision a paired `operator` device credential carrying `operator.sessions.read
 to the materialized `agent:main:main` session on the event Gateway. Set the paired device token in
 `FACETIME_CANVAS_GATEWAY_TOKEN` on the Mac and use the same local OpenClaw device identity that was
 paired. The client requests only `operator.sessions.read`, uses `sessions.messages.subscribe` in
-`narration` mode, and disconnects in group mode. `operator.read` also admits the subscription but
+`narration` mode, and disconnects while explicit privacy is on. `operator.read` also admits the subscription but
 grants broader read access. The observer doesn't use a shared Gateway token or escalate on failure.
 Use `wss://` for routes outside a trusted private network. The event Gateway's proxy must forward
 WebSocket upgrades on the configured path and preserve the Gateway's device-auth handshake.
@@ -195,8 +196,12 @@ WebSocket upgrades on the configured path and preserve the Gateway's device-auth
 The rail can show work from the subscribed main session during the call. Narration mode strips tool
 arguments at the Gateway, so remote pills normally show tool names and timing. Local tool activity
 can add redacted targets. The realtime caller can ask `facetime_progress` for the latest observed
-consult activity. Group mode clears activity and privately shared documents, disables automatic
-voice updates, and requires `groupSafe: true` on incoming canvas commands.
+consult activity. Group calls have the same redaction and voice progress as one-to-one calls.
+
+Use `facetime_canvas` with `action: "privacy", mode: "private"` to hide the rail and document and
+pause detailed voice progress. Use `mode: "shared"` to resume and show the document again. Canvas
+commands can update the hidden document while privacy is on. The Gateway logs roster counts and
+group mode, privacy switches, renderer exits, and per-call pill and progress totals.
 
 Set `FACETIME_CANVAS_TOKEN` on both hosts for the tailnet command listener. Run the package's
 `scripts/facetime-canvas` with `set_doc`, `patch`, `exec_js`, `viewport`, or `clear`. The CLI reads a

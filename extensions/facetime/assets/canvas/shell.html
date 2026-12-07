@@ -125,7 +125,7 @@
       let stagePort;
       let stageRate = 0;
       let viewport = "portrait";
-      let group = false;
+      let privateMode = false;
       let displayState;
       let dirtyFrame;
       let clock;
@@ -378,17 +378,20 @@
       function dispatch(message) {
         switch (message.type) {
           case "privacy":
-            group = message.mode === "group";
-            if (group) clearActivity();
+            privateMode = message.mode === "private";
+            if (privateMode) {
+              clearActivity();
+              clearStage();
+            }
             break;
           case "activity.upsert":
-            if (!group) upsert(message);
+            if (!privateMode) upsert(message);
             break;
           case "activity.clear":
             clearActivity();
             break;
           case "stage.set_doc":
-            setDoc(message);
+            if (!privateMode) setDoc(message);
             break;
           case "stage.patch":
           case "stage.exec_js":

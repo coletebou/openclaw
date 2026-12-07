@@ -84,7 +84,7 @@ function participant(handle: string) {
   return { id: handle, handle, muted: false, lightweight: false, localAccount: false };
 }
 
-it("carries redacted private activity from the Gateway through the call, viewer and realtime tools", async () => {
+it("shares redacted canvas and progress with unknown and group rosters, and pauses on request", async () => {
   resetTalkDriverMocks();
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("canvas-device-"));
   vi.stubEnv("FACETIME_CANVAS_GATEWAY_TOKEN", "fixture-device-token");
@@ -187,11 +187,12 @@ it("carries redacted private activity from the Gateway through the call, viewer 
       ingress: { enabled: true, host: "127.0.0.1", port: ingressPort, allowPeers: ["127.0.0.1"] },
     },
   });
+  const logger = { ...console, info: vi.fn() };
   const hub = createFaceTimeCanvasHub({
     pluginRoot,
     gatewayPort: shellPort,
     config: config.canvas,
-    logger: console,
+    logger,
     broadcastView: feed.setCanvas,
   });
   hub.start();
@@ -202,14 +203,12 @@ it("carries redacted private activity from the Gateway through the call, viewer 
 
   const child = new EventEmitter();
   const kill = vi.fn(() => {
-    queueMicrotask(() => child.emit("close"));
+    queueMicrotask(() => child.emit("close", 0, null));
     return true;
   });
   Object.assign(child, { kill });
   spawnRenderer.start.mockReset().mockReturnValue(child);
   const tracker = createFaceTimeParticipantTracker({ ownerHandles: [owner] });
-  const oneOwner = { participants: [participant(owner)] };
-  tracker.observe(oneOwner);
   mocks.bridge.bridge.supportsToolResultContinuation = true;
   const finish = Promise.withResolvers<{ text: string }>();
   mocks.consult.mockReturnValueOnce(finish.promise);
@@ -223,6 +222,11 @@ it("carries redacted private activity from the Gateway through the call, viewer 
   } finally {
     platform.mockRestore();
   }
+  child.emit("spawn");
+  expect(logger.info).toHaveBeenCalledWith("[facetime] canvas renderer started");
+  expect(logger.info).toHaveBeenCalledWith(
+    "[facetime] canvas roster group=unknown participants=unknown reason=roster",
+  );
   const rendererArgs = spawnRenderer.start.mock.calls[0]?.[1];
   expect(rendererArgs).toEqual(["canvas", "--url", expect.any(String), "--size", "828x1792"]);
   const shell = new URL(rendererArgs[2]);
@@ -244,7 +248,7 @@ it("carries redacted private activity from the Gateway through the call, viewer 
   rejection.resume();
   rejected.terminate();
   const viewer = watch(viewerUrl);
-  await viewer.next("privacy", { mode: "private" });
+  await viewer.next("privacy", { mode: "shared" });
   await vi.waitFor(() => expect(subscriptionCount).toBe(1));
   expect(requests[0]).toMatchObject({
     method: "connect",
@@ -348,35 +352,79 @@ it("carries redacted private activity from the Gateway through the call, viewer 
   const landscape = avatar.next("canvas", { active: true, orientation: "landscape" });
   expect((await post(doc)).status).toBe(200);
   await Promise.all([stage, landscape]);
-  const blank = viewer.next("activity.clear");
-  const group = viewer.next("privacy", { mode: "group" });
-  const cleared = viewer.next("stage.clear");
-  const portrait = avatar.next("canvas", { active: false, orientation: "portrait" });
-  const disconnected = once(gatewaySocket!, "close");
+  await tool("facetime_group_mode", "request-group", { on: true });
+  expect(logger.info).toHaveBeenCalledWith(
+    "[facetime] canvas roster group=on participants=unknown reason=requested",
+  );
   tracker.observe({ participants: [participant(owner), participant("guest@example.test")] });
-  await Promise.all([blank, group, cleared, portrait, disconnected]);
-  expect((await post(doc)).status).toBe(403);
-  expect((await post({ ...doc, groupSafe: true })).status).toBe(200);
-  clock.mockReturnValue(start + 35_000);
-  await tool("facetime_progress", "group-poll");
-  expect(voice).toHaveBeenLastCalledWith("group-poll", { status: "working" }, undefined);
-  await tool("facetime_group_mode", "keep-private", { on: true });
-  tracker.observe(oneOwner);
-  await tool("facetime_canvas", "privacy-private", { action: "privacy", mode: "private" });
-  expect(voice).toHaveBeenLastCalledWith("privacy-private", { ok: true, mode: "group" }, undefined);
-  await tool("facetime_progress", "still-group");
-  expect(voice).toHaveBeenLastCalledWith("still-group", { status: "working" }, undefined);
-  const returning = viewer.next("privacy", { mode: "private" });
-  await tool("facetime_group_mode", "leave-group", { on: false });
-  await returning;
-  await vi.waitFor(() => expect(subscriptionCount).toBe(2));
-  await tool("facetime_progress", "back-private");
+  expect(logger.info).toHaveBeenCalledWith(
+    "[facetime] canvas roster group=on participants=2 reason=roster",
+  );
+  const patch = {
+    type: "stage.patch",
+    ops: [{ op: "set_text", selector: "h1", text: "Group update ghp_fixture" }],
+  };
+  const groupPatch = viewer.next("stage.patch", {
+    ops: [{ op: "set_text", selector: "h1", text: "Group update [redacted]" }],
+  });
+  expect((await post(patch)).status).toBe(200);
+  await groupPatch;
+  clock.mockReturnValue(start + 30_000);
+  const groupPill = viewer.next("activity.upsert", { tool: "write" });
+  remoteStart("group-work", "write");
+  await groupPill;
   expect(voice).toHaveBeenLastCalledWith(
-    "back-private",
-    { status: "working", progress: "Working", elapsedSec: 35 },
+    "consult",
+    { status: "working", progress: "Running write", elapsedSec: 30 },
+    { willContinue: true },
+  );
+  await tool("facetime_progress", "group-poll");
+  expect(voice).toHaveBeenLastCalledWith(
+    "group-poll",
+    { status: "working", progress: "Running write", elapsedSec: 30 },
     undefined,
   );
-  expect(voice.mock.calls.filter((submission) => submission[2]?.willContinue)).toHaveLength(3);
+  expect(viewer.frames.filter(({ type }) => type === "privacy" || type === "stage.clear")).toEqual([
+    { type: "privacy", mode: "shared" },
+  ]);
+  expect(subscriptionCount).toBe(1);
+
+  const hidden = viewer.next("privacy", { mode: "private" });
+  const portrait = avatar.next("canvas", { active: false, orientation: "portrait" });
+  const disconnected = once(gatewaySocket!, "close");
+  await tool("facetime_canvas", "hide-canvas", { action: "privacy", mode: "private" });
+  await Promise.all([hidden, portrait, disconnected]);
+  expect(voice).toHaveBeenLastCalledWith("hide-canvas", { ok: true, mode: "private" }, undefined);
+  expect(logger.info).toHaveBeenCalledWith(
+    "[facetime] canvas privacy mode=private reason=requested",
+  );
+  const hiddenCursor = viewer.frames.length;
+  const hiddenEdit = { ...patch, ops: [{ op: "set_text", selector: "h1", text: "Hidden update" }] };
+  expect((await post(hiddenEdit)).status).toBe(200);
+  await tool("facetime_group_mode", "clear-manual-group", { on: false });
+  await tool("facetime_progress", "private-poll");
+  expect(voice).toHaveBeenLastCalledWith("private-poll", { status: "working" }, undefined);
+  expect(voice.mock.calls.filter((submission) => submission[2]?.willContinue)).toHaveLength(4);
+
+  const returning = viewer.next("privacy", { mode: "shared" });
+  const replayed = viewer.next("stage.patch", { ops: hiddenEdit.ops });
+  const landscapeAgain = avatar.next("canvas", { active: true, orientation: "landscape" });
+  await tool("facetime_canvas", "share-canvas", { action: "privacy", mode: "shared" });
+  await Promise.all([returning, replayed, landscapeAgain]);
+  const resumedAt = viewer.frames.findIndex(
+    ({ type, mode }, index) => index >= hiddenCursor && type === "privacy" && mode === "shared",
+  );
+  expect(viewer.frames.slice(hiddenCursor, resumedAt)).toEqual([]);
+  await vi.waitFor(() => expect(subscriptionCount).toBe(2));
+  clock.mockReturnValue(start + 45_000);
+  const resumedPill = viewer.next("activity.upsert", { tool: "read" });
+  remoteStart("resumed-work", "read");
+  await resumedPill;
+  expect(voice).toHaveBeenLastCalledWith(
+    "consult",
+    { status: "working", progress: "Running read", elapsedSec: 45 },
+    { willContinue: true },
+  );
   const card = viewer.next("stage.set_doc", {
     html: "<h1>Review</h1><p>&lt;done&gt; [redacted]</p>",
   });
@@ -392,5 +440,10 @@ it("carries redacted private activity from the Gateway through the call, viewer 
   expect(voice).toHaveBeenLastCalledWith("done-poll", { status: "idle" }, undefined);
   await driver.close();
   expect(kill).toHaveBeenCalledWith("SIGTERM");
+  expect(logger.info).toHaveBeenCalledWith("[facetime] canvas renderer exited code=0 signal=none");
+  expect(logger.info).toHaveBeenCalledWith(
+    "[facetime] canvas call ended pills=8 progressUpdatesSent=4",
+  );
+  expect(logger.info.mock.calls.flat().join("\n")).not.toContain("example.test");
   expect((await post(doc)).status).toBe(409);
 });

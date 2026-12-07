@@ -83,7 +83,8 @@ export function createFaceTimeConsultController(params: {
     if (!consult) {
       return;
     }
-    if (!progress || params.getCanvasCall?.()?.isGroup() !== false) {
+    const canvas = params.getCanvasCall?.();
+    if (!progress || !canvas || canvas.isPrivate()) {
       consult.latestProgress = undefined;
       return;
     }
@@ -108,6 +109,7 @@ export function createFaceTimeConsultController(params: {
           { status: "working", progress: line, elapsedSec: elapsedSec(consult, now) },
           { willContinue: true },
         );
+        canvas.recordProgressSent();
       } catch {
         params.logger.debug?.("[facetime] canvas progress could not be delivered");
       }
@@ -299,7 +301,7 @@ export function createFaceTimeConsultController(params: {
     const canvas = params.getCanvasCall?.();
     if (canvas && event.name === FACETIME_PROGRESS_TOOL_NAME) {
       const consult = activeConsult();
-      const result = canvas.isGroup()
+      const result = canvas.isPrivate()
         ? { status: "working" }
         : consult
           ? {
@@ -364,7 +366,7 @@ export function createFaceTimeConsultController(params: {
       payload: { name: event.name, status: "working" },
     });
     const bridge = params.getBridge();
-    if (bridge?.bridge.supportsToolResultContinuation && !canvas?.isGroup()) {
+    if (bridge?.bridge.supportsToolResultContinuation && !canvas?.isPrivate()) {
       if (canvas) {
         lastProgressAt = Date.now();
       }

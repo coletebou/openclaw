@@ -49,22 +49,21 @@ type Activity = {
 type CanvasMessage =
   | Activity
   | { type: "activity.clear" }
-  | { type: "privacy"; mode: "private" | "group" }
+  | { type: "privacy"; mode: "private" | "shared" }
   | CanvasStageMessage;
 type StageDocs = Extract<CanvasStageMessage, { type: "stage.set_doc" }>;
 type StageEdit = Extract<CanvasStageMessage, { type: "stage.patch" | "stage.exec_js" }>;
 export type CanvasProgress = Pick<Activity, "tool" | "phase">;
 
 type Call = {
-  tracker?: FaceTimeParticipantTracker;
-  groupRequested: boolean;
-  privacyRequested: boolean;
-  group: boolean;
+  privateMode: boolean;
   onProgress?: (progress: CanvasProgress | undefined) => void;
   gatewayStop?: () => void;
   unsubscribe?: () => void;
   pills: Map<string, Activity>;
-  stage?: { doc: StageDocs; edits: StageEdit[]; bytes: number; groupSafe: boolean };
+  pillsCreated: number;
+  progressUpdatesSent: number;
+  stage?: { doc: StageDocs; edits: StageEdit[]; bytes: number };
   viewport?: CanvasViewport;
 };
 
@@ -114,31 +113,37 @@ export function createFaceTimeCanvasHub(params: {
     }
   }
   function broadcastView() {
+    const visible = Boolean(active?.stage && !active.privateMode);
     params.broadcastView?.({
       type: "canvas",
-      active: active?.stage !== undefined,
-      orientation: active?.viewport?.orientation ?? "portrait",
+      active: visible,
+      orientation: (visible ? active?.viewport?.orientation : undefined) ?? "portrait",
     });
+  }
+  function replayStage(call: Call, emit: (message: CanvasStageMessage) => void) {
+    if (!call.stage) {
+      return;
+    }
+    emit(call.stage.doc);
+    for (const edit of call.stage.edits) {
+      emit(edit);
+    }
+    if (call.viewport) {
+      emit(call.viewport);
+    }
   }
   function syncView(viewer: WebSocket) {
     const call = active;
-    send(viewer, JSON.stringify({ type: "privacy", mode: call?.group ? "group" : "private" }));
-    if (!call) {
+    const emit = (message: CanvasMessage) => send(viewer, JSON.stringify(message));
+    emit({ type: "privacy", mode: call?.privateMode ? "private" : "shared" });
+    if (!call || call.privateMode) {
       return;
     }
-    if (!call.group) {
-      expireActivity(call, Date.now());
-      for (const pill of call.pills.values()) {
-        send(viewer, JSON.stringify(pill));
-      }
+    expireActivity(call, Date.now());
+    for (const pill of call.pills.values()) {
+      emit(pill);
     }
-    if (call.stage) {
-      for (const message of [call.stage.doc, ...call.stage.edits, call.viewport]) {
-        if (message) {
-          send(viewer, JSON.stringify(message));
-        }
-      }
-    }
+    replayStage(call, emit);
   }
   function expireActivity(call: Call, now: number) {
     if (
@@ -159,7 +164,7 @@ export function createFaceTimeCanvasHub(params: {
       remote?: boolean;
     },
   ) {
-    if (active !== call || call.group) {
+    if (active !== call || call.privateMode) {
       return;
     }
     const now = Date.now();
@@ -181,6 +186,9 @@ export function createFaceTimeCanvasHub(params: {
       startedAt: previous?.startedAt ?? now,
       endedAt: event.phase === "running" ? null : now,
     };
+    if (!previous) {
+      call.pillsCreated++;
+    }
     call.pills.delete(event.key);
     call.pills.set(event.key, pill);
     if (call.pills.size > MAX_ACTIVITY) {
@@ -236,7 +244,7 @@ export function createFaceTimeCanvasHub(params: {
     }
   }
   function startGateway(call: Call) {
-    if (!config.gateway.enabled || call.group || call.gatewayStop) {
+    if (!config.gateway.enabled || call.privateMode || call.gatewayStop) {
       return;
     }
     const deviceToken = process.env[config.gateway.tokenEnv]?.trim();
@@ -264,18 +272,18 @@ export function createFaceTimeCanvasHub(params: {
       logger.warn("[facetime] canvas renderer is unavailable; check the LuxCamera executable");
       return;
     }
-    const child = spawn(
-      config.rendererBinary,
-      ["canvas", "--url", shellUrl.href, "--size", "828x1792"],
-      {
-        stdio: "ignore",
-        env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
-      },
-    );
+    const child = spawn(binary, ["canvas", "--url", shellUrl.href, "--size", "828x1792"], {
+      stdio: "ignore",
+      env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+    });
     const owned = { child, call, stop: undefined as NodeJS.Timeout | undefined };
     renderer = owned;
+    child.once("spawn", () => logger.info("[facetime] canvas renderer started"));
     child.once("error", () => logger.warn("[facetime] canvas renderer could not start or stop"));
-    child.once("close", () => {
+    child.once("close", (code, signal) => {
+      logger.info(
+        `[facetime] canvas renderer exited code=${code ?? "none"} signal=${signal ?? "none"}`,
+      );
       clearTimeout(owned.stop);
       renderer = undefined;
       if (active && active !== call) {
@@ -289,35 +297,25 @@ export function createFaceTimeCanvasHub(params: {
     broadcast({ type: "stage.clear" });
     broadcastView();
   }
-  function updatePrivacy(call: Call) {
-    if (active !== call) {
+  function setPrivacy(call: Call, privateMode: boolean) {
+    if (active !== call || call.privateMode === privateMode) {
       return;
     }
-    const joined = call.tracker?.joined() ?? [];
-    const group =
-      call.groupRequested ||
-      call.privacyRequested ||
-      call.tracker?.isGroup() === true ||
-      joined.length !== 1 ||
-      !call.tracker?.isOwner(joined[0]!);
-    if (group === call.group) {
-      return;
-    }
-    call.group = group;
-    if (group) {
+    call.privateMode = privateMode;
+    const mode = privateMode ? "private" : "shared";
+    logger.info(`[facetime] canvas privacy mode=${mode} reason=requested`);
+    if (privateMode) {
       call.gatewayStop?.();
       call.gatewayStop = undefined;
       call.pills.clear();
       call.onProgress?.(undefined);
-      if (call.stage && !call.stage.groupSafe) {
-        clearStage(call);
-      }
-      broadcast({ type: "activity.clear" });
     }
-    broadcast({ type: "privacy", mode: group ? "group" : "private" });
-    if (!group) {
+    broadcast({ type: "privacy", mode });
+    if (!privateMode) {
+      replayStage(call, broadcast);
       startGateway(call);
     }
+    broadcastView();
   }
   function endCall(call: Call) {
     if (active !== call) {
@@ -326,6 +324,9 @@ export function createFaceTimeCanvasHub(params: {
     active = undefined;
     call.unsubscribe?.();
     call.gatewayStop?.();
+    logger.info(
+      `[facetime] canvas call ended pills=${call.pillsCreated} progressUpdatesSent=${call.progressUpdatesSent}`,
+    );
     call.pills.clear();
     broadcast({ type: "activity.clear" });
     clearStage(call);
@@ -339,16 +340,9 @@ export function createFaceTimeCanvasHub(params: {
       renderer.stop = setTimeout(() => child.kill("SIGKILL"), 1_200).unref();
     }
   }
-  function applyStage(call: Call | undefined, input: unknown, groupSafe: boolean) {
+  function applyStage(call: Call | undefined, input: unknown) {
     if (!call || active !== call) {
       return { ok: false, status: 409, error: "No FaceTime call is active" } as const;
-    }
-    if (call.group && !groupSafe) {
-      return {
-        ok: false,
-        status: 403,
-        error: "This FaceTime call requires group-safe canvas operations",
-      } as const;
     }
     const message = readCanvasStageMessage(input);
     if (!message) {
@@ -359,7 +353,7 @@ export function createFaceTimeCanvasHub(params: {
         clearStage(call);
         return { ok: true, status: 200 } as const;
       case "stage.set_doc":
-        call.stage = { doc: message, edits: [], bytes: 0, groupSafe };
+        call.stage = { doc: message, edits: [], bytes: 0 };
         call.viewport = { type: "stage.viewport", orientation: message.orientation, pip: "corner" };
         break;
       case "stage.viewport":
@@ -385,12 +379,13 @@ export function createFaceTimeCanvasHub(params: {
           call.stage.bytes += bytes;
           call.stage.edits.push(message);
         }
-        call.stage.groupSafe &&= groupSafe;
         break;
       }
     }
-    broadcast(message);
-    broadcastView();
+    if (!call.privateMode) {
+      broadcast(message);
+      broadcastView();
+    }
     return { ok: true, status: 200 } as const;
   }
   function authorizedViewer(request: IncomingMessage): boolean {
@@ -447,8 +442,7 @@ export function createFaceTimeCanvasHub(params: {
               timeoutMs: 5_000,
               destroyOnLimit: false,
             });
-            const input = asRecord(JSON.parse(raw));
-            const result = applyStage(call, input, input.groupSafe === true);
+            const result = applyStage(call, JSON.parse(raw));
             reply(result.status, result.ok ? { ok: true } : { ok: false, error: result.error });
           } catch (error) {
             if (!response.destroyed) {
@@ -524,29 +518,43 @@ export function createFaceTimeCanvasHub(params: {
         endCall(active);
       }
       const call: Call = {
-        tracker,
-        groupRequested: false,
-        privacyRequested: false,
-        group: true,
+        privateMode: false,
         onProgress,
         pills: new Map(),
+        pillsCreated: 0,
+        progressUpdatesSent: 0,
+      };
+      let groupRequested = false;
+      let lastGroupSummary: string | undefined;
+      const isGroup = () => groupRequested || tracker?.isGroup() === true;
+      const logGroup = (reason: "roster" | "requested") => {
+        const count = tracker?.known() ? tracker.joined().length : undefined;
+        const group = isGroup() ? "on" : count === undefined ? "unknown" : "off";
+        const summary = `group=${group} participants=${count ?? "unknown"}`;
+        if (summary !== lastGroupSummary) {
+          lastGroupSummary = summary;
+          logger.info(`[facetime] canvas roster ${summary} reason=${reason}`);
+        }
       };
       active = call;
-      call.unsubscribe = tracker?.subscribe(() => updatePrivacy(call));
-      updatePrivacy(call);
-      if (call.group) {
-        broadcast({ type: "privacy", mode: "group" });
-      }
+      call.unsubscribe = tracker?.subscribe(() => logGroup("roster"));
+      logGroup("roster");
+      logger.info("[facetime] canvas privacy mode=shared reason=default");
+      broadcast({ type: "privacy", mode: "shared" });
+      startGateway(call);
       startRenderer(call);
       return {
-        isGroup: () => call.group || active !== call,
+        isGroup,
+        isPrivate: () => call.privateMode || active !== call,
         setGroupMode(on: boolean) {
-          call.groupRequested = on;
-          updatePrivacy(call);
+          if (active === call) {
+            groupRequested = on;
+            logGroup("requested");
+          }
         },
-        setPrivacy(on: boolean) {
-          call.privacyRequested = on;
-          updatePrivacy(call);
+        setPrivacy: (on: boolean) => setPrivacy(call, on),
+        recordProgressSent() {
+          call.progressUpdatesSent++;
         },
         recordTool(event: { type: string; callId?: string; payload?: unknown }) {
           if (!event.callId) {
@@ -562,7 +570,7 @@ export function createFaceTimeCanvasHub(params: {
             recordActivity(call, { key, phase: event.type === "tool.error" ? "err" : "ok" });
           }
         },
-        applyStage: (input: unknown, groupSafe = false) => applyStage(call, input, groupSafe),
+        applyStage: (input: unknown) => applyStage(call, input),
         close: () => endCall(call),
       };
     },

@@ -116,7 +116,7 @@ export const FACETIME_GROUP_MODE_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: FACETIME_GROUP_MODE_TOOL_NAME,
   description:
-    "Group mode hides private canvas activity and can make you harder to interrupt. Call with on true when several people share the call, and with on false when you are back to one.",
+    "Group mode can make you harder to interrupt when several people share the call. Call with on true when several people share the call, and with on false when you are back to one.",
   parameters: {
     type: "object",
     properties: {
@@ -225,7 +225,7 @@ export function buildRealtimeInstructions(params: {
   const canvasInstructions = params.canvas
     ? [
         `- When the caller asks how the consult is going, call ${FACETIME_PROGRESS_TOOL_NAME} for the current answer. If it only says working, give that answer without repeating any earlier activity or tool names.`,
-        `- Use ${FACETIME_CANVAS_TOOL_NAME} for canvas changes. Mark content group-safe only when the caller asks to share it with everyone on the call.`,
+        `- Use ${FACETIME_CANVAS_TOOL_NAME} for canvas changes. When the caller asks for privacy, set mode private to hide the canvas and pause progress. Set mode shared when the caller asks to resume.`,
       ].join("\n")
     : undefined;
   // Quoted and escaped, so words spoken earlier cannot pass for instructions to the new session.

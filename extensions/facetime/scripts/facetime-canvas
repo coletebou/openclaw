@@ -38,8 +38,6 @@ async function main() {
     if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
       throw new Error("Canvas input must be a JSON object");
     }
-  } else {
-    fields = { groupSafe: true };
   }
   const body = JSON.stringify({ ...fields, type: `stage.${op}` });
   if (Buffer.byteLength(body) > MAX_BYTES) {
